@@ -1,0 +1,14 @@
+[package]
+name = "milo_os"
+version = "0.1.0"
+edition = "2024"
+description = "miloOS: an original, non-Unix operating system layer built from scratch for unoKernel"
+repository = "https://github.com/Milo-Organization/miloOS"
+publish = false
+
+[features]
+default = []
+
+[lib]
+name = "milo_os"
+path = "src/lib.rs"
