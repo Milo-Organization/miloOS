@@ -1,4 +1,4 @@
 ## Contributors
-WeWaffles - (Main Developer as of last commit)
+WeWaffles - Main Developer
 
 rigatoni534
