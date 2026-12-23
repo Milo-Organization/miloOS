@@ -1,4 +1,4 @@
 ## Contributors
-WeWaffles - Main Developer
+WeWaffles - Main developer
 
-rigatoni534
+rigatoni534 - Secondary developer
