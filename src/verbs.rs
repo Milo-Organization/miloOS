@@ -1,6 +1,6 @@
 //! miloOS Verb Engine.
 //!
-//! Original plain-English verb commands instead of a GNU/Unix shell.
+//! Original plain-English verb commands built from scratch in `#![no_std]` Rust.
 
 use crate::System;
 use crate::console::{Console, LoopAction};
@@ -16,19 +16,44 @@ pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction
 
     match verb {
         "help" => {
-            out.write_line("verbs:");
-            out.write_line("  help               list available verbs");
-            out.write_line("  about              show miloOS info and stack");
-            out.write_line("  status             show store and kernel capabilities");
-            out.write_line("  list               list all stored records");
-            out.write_line("  keep <name> <text> store or update a record");
-            out.write_line("  show <name>        display a record and its tags");
-            out.write_line("  drop <name>        remove a record");
-            out.write_line("  tag <name> <tag>   attach a tag to a record");
-            out.write_line("  find <tag>         find records with a tag");
-            out.write_line("  calc <a> <op> <b>  integer math (+ - * / %)");
-            out.write_line("  clear              clear the console");
-            out.write_line("  halt               request system halt");
+            out.write_line("verbs (records):");
+            out.write_line("  keep <name> <text>  create or replace a record");
+            out.write_line("  touch <name>        create an empty record if missing");
+            out.write_line("  show <name>         display a record and its tags");
+            out.write_line("  list                list all records");
+            out.write_line("  copy <from> <to>    duplicate a record");
+            out.write_line("  rename <old> <new>  rename a record");
+            out.write_line("  append <name> <txt> append text to a record");
+            out.write_line("  drop <name>         remove a record");
+            out.write_line("  tag <name> <tag>    attach a tag");
+            out.write_line("  untag <name> <tag>  remove a tag");
+            out.write_line("  find <tag>          find records with a tag");
+            out.write_line("  stat <name>         show byte length and tag count");
+            out.write_line("verbs (text):");
+            out.write_line("  say <text>          print text");
+            out.write_line("  search <text>       search inside all record bodies");
+            out.write_line("  count <name>        count lines, words, and bytes");
+            out.write_line("  head <name> [n]     first n lines (or words)");
+            out.write_line("  tail <name> [n]     last n lines (or words)");
+            out.write_line("  diff <a> <b>        compare two records");
+            out.write_line("  upper <text>        convert text to UPPERCASE");
+            out.write_line("  lower <text>        convert text to lowercase");
+            out.write_line("  reverse <text>      reverse characters");
+            out.write_line("  sort <name>         sort words in a record");
+            out.write_line("  unique <name>       deduplicate words in a record");
+            out.write_line("  number <name>       print record with index numbers");
+            out.write_line("verbs (math & data):");
+            out.write_line("  calc <a> <op> <b>   integer math (+ - * / %)");
+            out.write_line("  base <num>          show decimal, hex, and binary");
+            out.write_line("  seq <a> <b>         print integer sequence");
+            out.write_line("  sum <name>          byte checksum of a record");
+            out.write_line("verbs (system):");
+            out.write_line("  about               miloOS info and stack");
+            out.write_line("  status              store usage and kernel caps");
+            out.write_line("  clear               clear console");
+            out.write_line("  halt                stop miloOS");
+            out.write_line("verbs (unoKernel runtime):");
+            out.write_line("  uptime | time | sleep <ms> | save | load | spawn <prog> [arg]");
         }
         "about" => {
             out.write_str(crate::OS_NAME);
@@ -99,6 +124,23 @@ pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction
                 }
             }
         }
+        "touch" => {
+            let name = rest.trim();
+            if name.is_empty() {
+                out.write_line("usage: touch <name>");
+            } else if sys.store.show(name).is_some() {
+                out.write_str("exists ");
+                out.write_line(name);
+            } else {
+                match sys.store.keep(name, "") {
+                    Ok(()) => {
+                        out.write_str("created ");
+                        out.write_line(name);
+                    }
+                    Err(e) => write_store_err(out, e),
+                }
+            }
+        }
         "show" => {
             let name = rest.trim();
             if name.is_empty() {
@@ -119,6 +161,52 @@ pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction
                 }
             } else {
                 out.write_line("not found");
+            }
+        }
+        "copy" => {
+            let (from, to) = split_once_ws(rest);
+            if from.is_empty() || to.is_empty() {
+                out.write_line("usage: copy <from> <to>");
+            } else {
+                match sys.store.copy(from, to) {
+                    Ok(()) => {
+                        out.write_str("copied ");
+                        out.write_str(from);
+                        out.write_str(" -> ");
+                        out.write_line(to);
+                    }
+                    Err(e) => write_store_err(out, e),
+                }
+            }
+        }
+        "rename" => {
+            let (old, new) = split_once_ws(rest);
+            if old.is_empty() || new.is_empty() {
+                out.write_line("usage: rename <old> <new>");
+            } else {
+                match sys.store.rename(old, new) {
+                    Ok(()) => {
+                        out.write_str("renamed ");
+                        out.write_str(old);
+                        out.write_str(" -> ");
+                        out.write_line(new);
+                    }
+                    Err(e) => write_store_err(out, e),
+                }
+            }
+        }
+        "append" => {
+            let (name, extra) = split_once_ws(rest);
+            if name.is_empty() {
+                out.write_line("usage: append <name> <text>");
+            } else {
+                match sys.store.append(name, extra) {
+                    Ok(()) => {
+                        out.write_str("appended to ");
+                        out.write_line(name);
+                    }
+                    Err(e) => write_store_err(out, e),
+                }
             }
         }
         "drop" => {
@@ -151,6 +239,22 @@ pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction
                 }
             }
         }
+        "untag" => {
+            let (name, tag) = split_once_ws(rest);
+            if name.is_empty() || tag.is_empty() {
+                out.write_line("usage: untag <name> <tag>");
+            } else {
+                match sys.store.untag(name, tag) {
+                    Ok(()) => {
+                        out.write_str("untagged ");
+                        out.write_str(tag);
+                        out.write_str(" from ");
+                        out.write_line(name);
+                    }
+                    Err(e) => write_store_err(out, e),
+                }
+            }
+        }
         "find" => {
             let tag = rest.trim();
             if tag.is_empty() {
@@ -167,6 +271,201 @@ pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction
                 if !found {
                     out.write_line("(no matching records)");
                 }
+            }
+        }
+        "stat" => {
+            let name = rest.trim();
+            if let Some(rec) = sys.store.show(name) {
+                out.write_str("name: ");
+                out.write_line(rec.name());
+                out.write_str("bytes: ");
+                out.write_u64(rec.body().len() as u64);
+                out.write_line("");
+                out.write_str("tags: ");
+                out.write_u64(rec.tag_count() as u64);
+                out.write_line("");
+            } else {
+                out.write_line("not found");
+            }
+        }
+        "say" => {
+            out.write_line(rest);
+        }
+        "search" => {
+            let needle = rest.trim();
+            if needle.is_empty() {
+                out.write_line("usage: search <text>");
+            } else {
+                let mut found = false;
+                for rec in sys.store.iter() {
+                    if rec.body().contains(needle) {
+                        found = true;
+                        out.write_str(rec.name());
+                        out.write_str(": ");
+                        out.write_line(rec.body());
+                    }
+                }
+                if !found {
+                    out.write_line("(no matches)");
+                }
+            }
+        }
+        "count" => {
+            let name = rest.trim();
+            if let Some(rec) = sys.store.show(name) {
+                let body = rec.body();
+                let bytes = body.len() as u64;
+                let words = body.split_ascii_whitespace().count() as u64;
+                let lines = if body.is_empty() { 0 } else { body.lines().count() as u64 };
+                out.write_str("lines: ");
+                out.write_u64(lines);
+                out.write_str(" words: ");
+                out.write_u64(words);
+                out.write_str(" bytes: ");
+                out.write_u64(bytes);
+                out.write_line("");
+            } else {
+                out.write_line("not found");
+            }
+        }
+        "head" => {
+            let (name, n_s) = split_once_ws(rest);
+            let n = n_s.parse::<usize>().unwrap_or(3);
+            if let Some(rec) = sys.store.show(name) {
+                for word in rec.body().split_ascii_whitespace().take(n) {
+                    out.write_line(word);
+                }
+            } else {
+                out.write_line("not found");
+            }
+        }
+        "tail" => {
+            let (name, n_s) = split_once_ws(rest);
+            let n = n_s.parse::<usize>().unwrap_or(3);
+            if let Some(rec) = sys.store.show(name) {
+                let total = rec.body().split_ascii_whitespace().count();
+                let skip = total.saturating_sub(n);
+                for word in rec.body().split_ascii_whitespace().skip(skip) {
+                    out.write_line(word);
+                }
+            } else {
+                out.write_line("not found");
+            }
+        }
+        "diff" => {
+            let (a_name, b_name) = split_once_ws(rest);
+            let (Some(a), Some(b)) = (sys.store.show(a_name), sys.store.show(b_name)) else {
+                out.write_line("usage: diff <a> <b> (both records must exist)");
+                return LoopAction::Continue;
+            };
+            if a.body() == b.body() {
+                out.write_line("identical");
+            } else {
+                out.write_str("- ");
+                out.write_line(a.body());
+                out.write_str("+ ");
+                out.write_line(b.body());
+            }
+        }
+        "upper" => {
+            for b in rest.bytes() {
+                let ch = b.to_ascii_uppercase();
+                let arr = [ch];
+                if let Ok(s) = core::str::from_utf8(&arr) {
+                    out.write_str(s);
+                }
+            }
+            out.write_line("");
+        }
+        "lower" => {
+            for b in rest.bytes() {
+                let ch = b.to_ascii_lowercase();
+                let arr = [ch];
+                if let Ok(s) = core::str::from_utf8(&arr) {
+                    out.write_str(s);
+                }
+            }
+            out.write_line("");
+        }
+        "reverse" => {
+            let mut buf = [0u8; 160];
+            let mut i = 0;
+            for ch in rest.chars().rev() {
+                let mut tmp = [0u8; 4];
+                let s = ch.encode_utf8(&mut tmp);
+                if i + s.len() > buf.len() {
+                    break;
+                }
+                buf[i..i + s.len()].copy_from_slice(s.as_bytes());
+                i += s.len();
+            }
+            if let Ok(s) = core::str::from_utf8(&buf[..i]) {
+                out.write_line(s);
+            }
+        }
+        "sort" => {
+            let name = rest.trim();
+            if let Some(rec) = sys.store.show(name) {
+                let mut words = [""; 32];
+                let mut n = 0;
+                for w in rec.body().split_ascii_whitespace() {
+                    if n >= words.len() {
+                        break;
+                    }
+                    words[n] = w;
+                    n += 1;
+                }
+                // Simple insertion sort (no_std, zero alloc)
+                for i in 1..n {
+                    let key = words[i];
+                    let mut j = i;
+                    while j > 0 && words[j - 1] > key {
+                        words[j] = words[j - 1];
+                        j -= 1;
+                    }
+                    words[j] = key;
+                }
+                for (i, w) in words[..n].iter().enumerate() {
+                    if i > 0 {
+                        out.write_str(" ");
+                    }
+                    out.write_str(w);
+                }
+                out.write_line("");
+            } else {
+                out.write_line("not found");
+            }
+        }
+        "unique" => {
+            let name = rest.trim();
+            if let Some(rec) = sys.store.show(name) {
+                let mut seen = [""; 32];
+                let mut n = 0;
+                for w in rec.body().split_ascii_whitespace() {
+                    if !seen[..n].contains(&w) && n < seen.len() {
+                        if n > 0 {
+                            out.write_str(" ");
+                        }
+                        out.write_str(w);
+                        seen[n] = w;
+                        n += 1;
+                    }
+                }
+                out.write_line("");
+            } else {
+                out.write_line("not found");
+            }
+        }
+        "number" => {
+            let name = rest.trim();
+            if let Some(rec) = sys.store.show(name) {
+                for (idx, w) in rec.body().split_ascii_whitespace().enumerate() {
+                    out.write_u64((idx + 1) as u64);
+                    out.write_str(": ");
+                    out.write_line(w);
+                }
+            } else {
+                out.write_line("not found");
             }
         }
         "calc" => {
@@ -193,6 +492,52 @@ pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction
                     out.write_line("");
                 }
                 None => out.write_line("arithmetic error"),
+            }
+        }
+        "base" => {
+            let Ok(v) = parse_u64(rest.trim()) else {
+                out.write_line("usage: base <unsigned-number>");
+                return LoopAction::Continue;
+            };
+            out.write_str("dec: ");
+            out.write_u64(v);
+            out.write_str("  hex: 0x");
+            write_radix(out, v, 16);
+            out.write_str("  bin: 0b");
+            write_radix(out, v, 2);
+            out.write_line("");
+        }
+        "seq" => {
+            let (a_s, b_s) = split_once_ws(rest);
+            let (Ok(a), Ok(b)) = (parse_i64(a_s), parse_i64(b_s)) else {
+                out.write_line("usage: seq <start> <end>");
+                return LoopAction::Continue;
+            };
+            let mut cur = a;
+            let step = if a <= b { 1 } else { -1 };
+            let mut count = 0;
+            loop {
+                if count > 0 {
+                    out.write_str(" ");
+                }
+                out.write_i64(cur);
+                count += 1;
+                if cur == b || count >= 64 {
+                    break;
+                }
+                cur += step;
+            }
+            out.write_line("");
+        }
+        "sum" => {
+            let name = rest.trim();
+            if let Some(rec) = sys.store.show(name) {
+                let total: u64 = rec.body().bytes().map(|b| b as u64).sum();
+                out.write_str("checksum: ");
+                out.write_u64(total);
+                out.write_line("");
+            } else {
+                out.write_line("not found");
             }
         }
         "clear" => out.clear(),
@@ -224,6 +569,31 @@ fn parse_i64(s: &str) -> Result<i64, ()> {
         return Err(());
     }
     s.parse::<i64>().map_err(|_| ())
+}
+
+fn parse_u64(s: &str) -> Result<u64, ()> {
+    if s.is_empty() {
+        return Err(());
+    }
+    s.parse::<u64>().map_err(|_| ())
+}
+
+fn write_radix(out: &mut dyn Console, mut value: u64, radix: u64) {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    if value == 0 {
+        out.write_str("0");
+        return;
+    }
+    let mut buf = [0u8; 64];
+    let mut i = buf.len();
+    while value > 0 {
+        i -= 1;
+        buf[i] = DIGITS[(value % radix) as usize];
+        value /= radix;
+    }
+    if let Ok(s) = core::str::from_utf8(&buf[i..]) {
+        out.write_str(s);
+    }
 }
 
 fn write_cap(out: &mut dyn Console, name: &str, ready: bool) {
@@ -266,5 +636,28 @@ mod tests {
         execute(&mut sys, "status", &mut out);
         assert!(out.contains("[ok] framebuffer"));
         assert!(out.contains("[..] keyboard_input"));
+    }
+
+    #[test]
+    fn new_utils_work() {
+        let mut sys = System::new(KernelCaps::UNOKERNEL_V0_2);
+        let mut out = TestConsole::new();
+        execute(&mut sys, "keep a banana apple banana cherry", &mut out);
+        execute(&mut sys, "copy a b", &mut out);
+        execute(&mut sys, "diff a b", &mut out);
+        assert!(out.contains("identical"));
+
+        execute(&mut sys, "sort a", &mut out);
+        assert!(out.contains("apple banana banana cherry"));
+
+        execute(&mut sys, "unique a", &mut out);
+        assert!(out.contains("banana apple cherry"));
+
+        execute(&mut sys, "base 42", &mut out);
+        assert!(out.contains("0x2a"));
+        assert!(out.contains("0b101010"));
+
+        execute(&mut sys, "seq 1 4", &mut out);
+        assert!(out.contains("1 2 3 4"));
     }
 }

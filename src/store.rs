@@ -136,6 +136,75 @@ impl ObjectStore {
         Ok(())
     }
 
+    /// Removes a tag from a record if present.
+    pub fn untag(&mut self, name: &str, tag: &str) -> Result<(), StoreError> {
+        let idx = self.find_index(name).ok_or(StoreError::NotFound)?;
+        let rec = &mut self.records[idx];
+        if let Some(pos) = (0..rec.tag_count).find(|&i| rec.tag_at(i) == Some(tag)) {
+            for i in pos..rec.tag_count - 1 {
+                rec.tags[i] = rec.tags[i + 1];
+                rec.tag_lens[i] = rec.tag_lens[i + 1];
+            }
+            rec.tag_count -= 1;
+        }
+        Ok(())
+    }
+
+    /// Duplicates a record (including its tags) under a new name.
+    pub fn copy(&mut self, from: &str, to: &str) -> Result<(), StoreError> {
+        if to.is_empty() {
+            return Err(StoreError::EmptyName);
+        }
+        if to.len() > MAX_NAME {
+            return Err(StoreError::NameTooLong);
+        }
+        let src_idx = self.find_index(from).ok_or(StoreError::NotFound)?;
+        let mut cloned = self.records[src_idx];
+        cloned.name_len = to.len();
+        cloned.name[..to.len()].copy_from_slice(to.as_bytes());
+        let dst_idx = if let Some(idx) = self.find_index(to) {
+            idx
+        } else if let Some(idx) = self.records.iter().position(|r| !r.used) {
+            idx
+        } else {
+            return Err(StoreError::Full);
+        };
+        self.records[dst_idx] = cloned;
+        Ok(())
+    }
+
+    /// Renames a record while keeping its body and tags.
+    pub fn rename(&mut self, old: &str, new: &str) -> Result<(), StoreError> {
+        if new.is_empty() {
+            return Err(StoreError::EmptyName);
+        }
+        if new.len() > MAX_NAME {
+            return Err(StoreError::NameTooLong);
+        }
+        let idx = self.find_index(old).ok_or(StoreError::NotFound)?;
+        if let Some(existing) = self.find_index(new) {
+            if existing != idx {
+                self.records[existing] = Record::empty();
+            }
+        }
+        let rec = &mut self.records[idx];
+        rec.name_len = new.len();
+        rec.name[..new.len()].copy_from_slice(new.as_bytes());
+        Ok(())
+    }
+
+    /// Appends text to an existing record's body.
+    pub fn append(&mut self, name: &str, extra: &str) -> Result<(), StoreError> {
+        let idx = self.find_index(name).ok_or(StoreError::NotFound)?;
+        let rec = &mut self.records[idx];
+        if rec.body_len + extra.len() > MAX_BODY {
+            return Err(StoreError::BodyTooLong);
+        }
+        rec.body[rec.body_len..rec.body_len + extra.len()].copy_from_slice(extra.as_bytes());
+        rec.body_len += extra.len();
+        Ok(())
+    }
+
     /// Attaches a tag to an existing record. Duplicate tags are ignored.
     pub fn tag(&mut self, name: &str, tag: &str) -> Result<(), StoreError> {
         if tag.is_empty() || tag.len() > MAX_TAG {

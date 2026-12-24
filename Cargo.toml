@@ -8,7 +8,16 @@ publish = false
 
 [features]
 default = []
+uno-app = ["dep:uno"]
+
+[dependencies]
+uno = { git = "https://github.com/Milo-Organization/unoKernel", optional = true }
 
 [lib]
 name = "milo_os"
 path = "src/lib.rs"
+
+[[bin]]
+name = "miloOS"
+path = "src/main.rs"
+required-features = ["uno-app"]
