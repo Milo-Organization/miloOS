@@ -47,13 +47,18 @@ pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction
             out.write_line("  base <num>          show decimal, hex, and binary");
             out.write_line("  seq <a> <b>         print integer sequence");
             out.write_line("  sum <name>          byte checksum of a record");
-            out.write_line("verbs (system):");
+            out.write_line("verbs (system & scripting):");
             out.write_line("  about               miloOS info and stack");
             out.write_line("  status              store usage and kernel caps");
+            out.write_line("  set <var> <val>     set a variable (e.g. prompt)");
+            out.write_line("  unset <var>         remove a variable");
+            out.write_line("  vars                list variables");
+            out.write_line("  run <record>        run commands in a record (split by ;)");
             out.write_line("  clear               clear console");
             out.write_line("  halt                stop miloOS");
             out.write_line("verbs (unoKernel runtime):");
-            out.write_line("  uptime | time | sleep <ms> | save | load | spawn <prog> [arg]");
+            out.write_line("  edit <name> | sysinfo | uptime | time | sleep <ms>");
+            out.write_line("  save | load | spawn <prog> | bg <prog> | jobs | wait <id> | kill <id>");
         }
         "about" => {
             out.write_str(crate::OS_NAME);
@@ -538,6 +543,59 @@ pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction
                 out.write_line("");
             } else {
                 out.write_line("not found");
+            }
+        }
+        "set" => {
+            let (name, val) = split_once_ws(rest);
+            if name.is_empty() {
+                out.write_line("usage: set <var> <val>");
+            } else if sys.set_var(name, val) {
+                out.write_str(name);
+                out.write_str(" = ");
+                out.write_line(val);
+            } else {
+                out.write_line("could not set variable (limit reached or too long)");
+            }
+        }
+        "unset" => {
+            let name = rest.trim();
+            if sys.unset_var(name) {
+                out.write_str("unset ");
+                out.write_line(name);
+            } else {
+                out.write_line("variable not found");
+            }
+        }
+        "vars" => {
+            let mut any = false;
+            for (k, v) in sys.vars() {
+                any = true;
+                out.write_str(k);
+                out.write_str(" = ");
+                out.write_line(v);
+            }
+            if !any {
+                out.write_line("(no variables)");
+            }
+        }
+        "run" => {
+            let name = rest.trim();
+            let mut buf = [0u8; crate::store::MAX_BODY];
+            let Some(rec) = sys.store.show(name) else {
+                out.write_line("script record not found");
+                return LoopAction::Continue;
+            };
+            let len = rec.body().len();
+            buf[..len].copy_from_slice(rec.body().as_bytes());
+            if let Ok(script) = core::str::from_utf8(&buf[..len]) {
+                for cmd in script.split(';') {
+                    let c = cmd.trim();
+                    if !c.is_empty() && !c.starts_with("run ") {
+                        if execute(sys, c, out) == LoopAction::Halt {
+                            return LoopAction::Halt;
+                        }
+                    }
+                }
             }
         }
         "clear" => out.clear(),

@@ -1,4 +1,4 @@
-//! miloOS interactive user-space program for unoKernel.
+//! miloOS interactive user-space program for unoKernel 0.3.0+.
 //!
 //! Build with:
 //!   cargo build --release --features uno-app --target x86_64-unknown-none
@@ -8,11 +8,11 @@
 
 use milo_os::caps::KernelCaps;
 use milo_os::console::{Console, LoopAction};
-use milo_os::store::{MAX_BODY, MAX_NAME, MAX_RECORDS, MAX_TAG, MAX_TAGS};
+use milo_os::diskfs::{self, BLOCK_SIZE, Superblock};
 use milo_os::System;
 
-const STORE_MAGIC: &[u8; 4] = b"MLOS";
-const STORE_BLOCK: u64 = 0;
+const MAX_JOBS: usize = 8;
+const MAX_PAYLOAD: usize = BLOCK_SIZE * 2;
 
 struct UnoConsole;
 
@@ -26,10 +26,24 @@ impl Console for UnoConsole {
     }
 }
 
+struct Job {
+    id: usize,
+    name: [u8; 24],
+    name_len: usize,
+    handle: uno::Program,
+}
+
+impl Job {
+    fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("?")
+    }
+}
+
 uno::program!(main);
 
 fn main(_argument: &str) {
     let mut out = UnoConsole;
+    let has_storage = uno::storage::size().is_ok();
     let caps = KernelCaps {
         framebuffer: true,
         serial: true,
@@ -38,7 +52,7 @@ fn main(_argument: &str) {
         exceptions: true,
         keyboard_input: true,
         timer_irqs: true,
-        block_storage: uno::storage::size().is_ok(),
+        block_storage: has_storage,
         user_mode: true,
         multitasking: true,
     };
@@ -46,23 +60,42 @@ fn main(_argument: &str) {
     let mut sys = System::new(caps);
     sys.boot(&mut out);
 
-    // Attempt to load persisted Object Store from block 0 if present.
-    if caps.block_storage {
-        if load_store(&mut sys) {
-            uno::println!("store: loaded from disk block 0");
-        }
+    if has_storage && load_store(&mut sys) {
+        uno::println!("store: loaded from disk (superblock v1 + checksum ok)");
     }
 
+    // Run startup script record if defined.
+    if sys.store.show("startup").is_some() {
+        uno::println!("running startup script...");
+        sys.run_line("run startup", &mut out);
+    }
+
+    let mut jobs: [Option<Job>; MAX_JOBS] = [const { None }; MAX_JOBS];
+    let mut next_job_id = 1usize;
     let mut buf = [0u8; 192];
+
     loop {
-        uno::print!("milo> ");
+        let prompt = sys.get_var("prompt").unwrap_or("milo> ");
+        uno::print!("{prompt}");
         let line = uno::read_line(&mut buf);
         let trimmed = line.trim();
 
-        // Kernel-backed verbs handled directly by the uno runtime.
+        if trimmed == "sysinfo" {
+            uno::println!("miloOS {} on unoKernel", milo_os::OS_VERSION);
+            uno::println!("uptime: {} ms", uno::uptime());
+            match uno::time() {
+                Ok(secs) => uno::println!("clock: {secs} s since 1970-01-01"),
+                Err(e) => uno::println!("clock: unavailable ({e:?})"),
+            }
+            match uno::storage::size() {
+                Ok(blocks) => uno::println!("storage: {blocks} blocks ({} KiB)", blocks * 4),
+                Err(_) => uno::println!("storage: none"),
+            }
+            uno::println!("records: {} / {}", sys.store.count(), sys.store.capacity());
+            continue;
+        }
         if trimmed == "uptime" {
-            let ms = uno::uptime();
-            uno::println!("{ms} ms");
+            uno::println!("{} ms", uno::uptime());
             continue;
         }
         if trimmed == "time" {
@@ -82,7 +115,7 @@ fn main(_argument: &str) {
         }
         if trimmed == "save" {
             if save_store(&sys) {
-                uno::println!("store: saved to disk block 0");
+                uno::println!("store: saved (multi-block v1 + checksum)");
             } else {
                 uno::println!("store: save failed (no storage partition?)");
             }
@@ -90,23 +123,84 @@ fn main(_argument: &str) {
         }
         if trimmed == "load" {
             if load_store(&mut sys) {
-                uno::println!("store: loaded from disk block 0");
+                uno::println!("store: loaded (checksum verified)");
             } else {
-                uno::println!("store: no saved store found on disk block 0");
+                uno::println!("store: no valid saved store found");
             }
             continue;
         }
+        if let Some(name) = trimmed.strip_prefix("edit ") {
+            run_editor(&mut sys, name.trim());
+            continue;
+        }
         if let Some(rest) = trimmed.strip_prefix("spawn ") {
-            let (prog, arg) = match rest.find(' ') {
-                Some(i) => (&rest[..i], rest[i + 1..].trim_start()),
-                None => (rest.trim(), ""),
-            };
+            let (prog, arg) = split_prog_arg(rest);
             match uno::Program::start(prog, arg) {
                 Ok(handle) => match handle.wait() {
                     Ok(ending) => uno::println!("program ended: {ending:?}"),
                     Err(e) => uno::println!("wait error: {e:?}"),
                 },
                 Err(e) => uno::println!("spawn error: {e:?}"),
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("bg ") {
+            let (prog, arg) = split_prog_arg(rest);
+            if let Some(slot) = jobs.iter_mut().find(|j| j.is_none()) {
+                match uno::Program::start(prog, arg) {
+                    Ok(handle) => {
+                        let mut name = [0u8; 24];
+                        let nlen = prog.len().min(24);
+                        name[..nlen].copy_from_slice(&prog.as_bytes()[..nlen]);
+                        let id = next_job_id;
+                        next_job_id += 1;
+                        *slot = Some(Job { id, name, name_len: nlen, handle });
+                        uno::println!("started job {id}: {prog}");
+                    }
+                    Err(e) => uno::println!("bg error: {e:?}"),
+                }
+            } else {
+                uno::println!("job table full (max {MAX_JOBS})");
+            }
+            continue;
+        }
+        if trimmed == "jobs" {
+            let mut any = false;
+            for job in jobs.iter().flatten() {
+                any = true;
+                uno::println!("  [{}] {}", job.id, job.name());
+            }
+            if !any {
+                uno::println!("(no background jobs)");
+            }
+            continue;
+        }
+        if let Some(id_s) = trimmed.strip_prefix("wait ") {
+            if let Ok(id) = id_s.trim().parse::<usize>() {
+                if let Some(slot) = jobs.iter_mut().find(|j| j.as_ref().is_some_and(|x| x.id == id)) {
+                    if let Some(job) = slot.take() {
+                        match job.handle.wait() {
+                            Ok(ending) => uno::println!("job {id} ended: {ending:?}"),
+                            Err(e) => uno::println!("wait error: {e:?}"),
+                        }
+                    }
+                } else {
+                    uno::println!("job {id} not found");
+                }
+            }
+            continue;
+        }
+        if let Some(id_s) = trimmed.strip_prefix("kill ") {
+            if let Ok(id) = id_s.trim().parse::<usize>() {
+                if let Some(slot) = jobs.iter_mut().find(|j| j.as_ref().is_some_and(|x| x.id == id)) {
+                    if let Some(job) = slot.take() {
+                        let _ = job.handle.stop();
+                        let _ = job.handle.wait();
+                        uno::println!("stopped job {id}");
+                    }
+                } else {
+                    uno::println!("job {id} not found");
+                }
             }
             continue;
         }
@@ -117,102 +211,106 @@ fn main(_argument: &str) {
     }
 }
 
-fn save_store(sys: &System) -> bool {
-    let mut block = [0u8; uno::BLOCK_SIZE];
-    block[..4].copy_from_slice(STORE_MAGIC);
-    let mut pos = 5usize;
-    let mut count = 0u8;
-
-    for rec in sys.store.iter() {
-        let name = rec.name().as_bytes();
-        let body = rec.body().as_bytes();
-        let needed = 1 + name.len() + 1 + body.len() + 1;
-        if pos + needed > block.len() || count >= MAX_RECORDS as u8 {
-            break;
-        }
-        block[pos] = name.len().min(MAX_NAME) as u8;
-        pos += 1;
-        block[pos..pos + name.len()].copy_from_slice(name);
-        pos += name.len();
-
-        block[pos] = body.len().min(MAX_BODY) as u8;
-        pos += 1;
-        block[pos..pos + body.len()].copy_from_slice(body);
-        pos += body.len();
-
-        let tcount = rec.tag_count().min(MAX_TAGS);
-        block[pos] = tcount as u8;
-        pos += 1;
-        for i in 0..tcount {
-            let t = rec.tag_at(i).unwrap_or("").as_bytes();
-            let tlen = t.len().min(MAX_TAG);
-            if pos + 1 + tlen > block.len() {
-                break;
-            }
-            block[pos] = tlen as u8;
-            pos += 1;
-            block[pos..pos + tlen].copy_from_slice(&t[..tlen]);
-            pos += tlen;
-        }
-        count += 1;
+fn split_prog_arg(rest: &str) -> (&str, &str) {
+    match rest.find(' ') {
+        Some(i) => (&rest[..i], rest[i + 1..].trim_start()),
+        None => (rest.trim(), ""),
     }
-    block[4] = count;
-    uno::storage::write(STORE_BLOCK, &block).is_ok()
 }
 
-fn load_store(sys: &mut System) -> bool {
-    let mut block = [0u8; uno::BLOCK_SIZE];
-    if uno::storage::read(STORE_BLOCK, &mut block).is_err() {
-        return false;
+fn run_editor(sys: &mut System, name: &str) {
+    if name.is_empty() {
+        uno::println!("usage: edit <name>");
+        return;
     }
-    if &block[..4] != STORE_MAGIC {
-        return false;
+    let mut text = [0u8; milo_os::store::MAX_BODY];
+    let mut len = 0usize;
+    if let Some(rec) = sys.store.show(name) {
+        let b = rec.body().as_bytes();
+        len = b.len().min(text.len());
+        text[..len].copy_from_slice(&b[..len]);
     }
-    let count = block[4] as usize;
-    let mut pos = 5usize;
-    for _ in 0..count {
-        if pos >= block.len() {
-            break;
-        }
-        let nlen = block[pos] as usize;
-        pos += 1;
-        if pos + nlen > block.len() {
-            break;
-        }
-        let name = core::str::from_utf8(&block[pos..pos + nlen]).unwrap_or("");
-        pos += nlen;
-
-        if pos >= block.len() {
-            break;
-        }
-        let blen = block[pos] as usize;
-        pos += 1;
-        if pos + blen > block.len() {
-            break;
-        }
-        let body = core::str::from_utf8(&block[pos..pos + blen]).unwrap_or("");
-        pos += blen;
-
-        let _ = sys.store.keep(name, body);
-
-        if pos >= block.len() {
-            break;
-        }
-        let tcount = block[pos] as usize;
-        pos += 1;
-        for _ in 0..tcount {
-            if pos >= block.len() {
+    uno::println!("editing '{name}' (commands: :save, :quit, :show, :clear)");
+    let mut line_buf = [0u8; 160];
+    loop {
+        uno::print!("edit> ");
+        let line = uno::read_line(&mut line_buf);
+        match line.trim() {
+            ":quit" => {
+                uno::println!("closed editor");
                 break;
             }
-            let tlen = block[pos] as usize;
-            pos += 1;
-            if pos + tlen > block.len() {
-                break;
+            ":save" => {
+                let s = core::str::from_utf8(&text[..len]).unwrap_or("");
+                match sys.store.keep(name, s) {
+                    Ok(()) => uno::println!("saved '{name}' ({len} bytes)"),
+                    Err(e) => uno::println!("save error: {e:?}"),
+                }
             }
-            let tag = core::str::from_utf8(&block[pos..pos + tlen]).unwrap_or("");
-            pos += tlen;
-            let _ = sys.store.tag(name, tag);
+            ":show" => {
+                let s = core::str::from_utf8(&text[..len]).unwrap_or("");
+                uno::println!("{s}");
+            }
+            ":clear" => {
+                len = 0;
+                uno::println!("buffer cleared");
+            }
+            _ => {
+                let bytes = line.as_bytes();
+                let sep = if len > 0 && len < text.len() { 1 } else { 0 };
+                if len + sep + bytes.len() <= text.len() {
+                    if sep == 1 {
+                        text[len] = b' ';
+                        len += 1;
+                    }
+                    text[len..len + bytes.len()].copy_from_slice(bytes);
+                    len += bytes.len();
+                } else {
+                    uno::println!("buffer full (max {} bytes)", text.len());
+                }
+            }
+        }
+    }
+}
+
+fn save_store(sys: &System) -> bool {
+    let mut payload = [0u8; MAX_PAYLOAD];
+    let sb = diskfs::encode_store(&sys.store, &mut payload);
+    let mut sb_block = [0u8; BLOCK_SIZE];
+    sb.encode(&mut sb_block);
+    if uno::storage::write(0, &sb_block).is_err() {
+        return false;
+    }
+    for i in 0..sb.data_blocks as usize {
+        let mut block = [0u8; BLOCK_SIZE];
+        let start = i * BLOCK_SIZE;
+        let end = (start + BLOCK_SIZE).min(sb.payload_len);
+        if start < end {
+            block[..end - start].copy_from_slice(&payload[start..end]);
+        }
+        if uno::storage::write((i + 1) as u64, &block).is_err() {
+            return false;
         }
     }
     true
+}
+
+fn load_store(sys: &mut System) -> bool {
+    let mut sb_block = [0u8; BLOCK_SIZE];
+    if uno::storage::read(0, &mut sb_block).is_err() {
+        return false;
+    }
+    let Some(sb) = Superblock::decode(&sb_block) else {
+        return false;
+    };
+    let blocks = (sb.data_blocks as usize).min(MAX_PAYLOAD / BLOCK_SIZE);
+    let mut payload = [0u8; MAX_PAYLOAD];
+    for i in 0..blocks {
+        let mut block = [0u8; BLOCK_SIZE];
+        if uno::storage::read((i + 1) as u64, &mut block).is_err() {
+            return false;
+        }
+        payload[i * BLOCK_SIZE..(i + 1) * BLOCK_SIZE].copy_from_slice(&block);
+    }
+    diskfs::decode_store(&sb, &payload, &mut sys.store)
 }

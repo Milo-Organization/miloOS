@@ -8,6 +8,7 @@
 
 pub mod caps;
 pub mod console;
+pub mod diskfs;
 pub mod store;
 pub mod verbs;
 
@@ -19,6 +20,39 @@ pub const OS_NAME: &str = "miloOS";
 pub const OS_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const STACK_LINE: &str = "unoKernel > miloOS > miloExperienceDE";
 
+pub const MAX_VARS: usize = 16;
+pub const MAX_VAR_NAME: usize = 16;
+pub const MAX_VAR_VAL: usize = 48;
+
+#[derive(Clone, Copy)]
+struct Var {
+    used: bool,
+    name: [u8; MAX_VAR_NAME],
+    name_len: usize,
+    val: [u8; MAX_VAR_VAL],
+    val_len: usize,
+}
+
+impl Var {
+    const fn empty() -> Self {
+        Self {
+            used: false,
+            name: [0; MAX_VAR_NAME],
+            name_len: 0,
+            val: [0; MAX_VAR_VAL],
+            val_len: 0,
+        }
+    }
+
+    fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("")
+    }
+
+    fn val(&self) -> &str {
+        core::str::from_utf8(&self.val[..self.val_len]).unwrap_or("")
+    }
+}
+
 /// Core runtime state for miloOS.
 ///
 /// Designed to live on the stack or in a static `BootCell`/`SpinLock` inside
@@ -26,6 +60,7 @@ pub const STACK_LINE: &str = "unoKernel > miloOS > miloExperienceDE";
 pub struct System {
     pub caps: KernelCaps,
     pub store: ObjectStore,
+    vars: [Var; MAX_VARS],
 }
 
 impl System {
@@ -33,7 +68,45 @@ impl System {
         Self {
             caps,
             store: ObjectStore::new(),
+            vars: [Var::empty(); MAX_VARS],
         }
+    }
+
+    pub fn set_var(&mut self, name: &str, val: &str) -> bool {
+        if name.is_empty() || name.len() > MAX_VAR_NAME || val.len() > MAX_VAR_VAL {
+            return false;
+        }
+        let slot = if let Some(i) = self.vars.iter().position(|v| v.used && v.name() == name) {
+            i
+        } else if let Some(i) = self.vars.iter().position(|v| !v.used) {
+            i
+        } else {
+            return false;
+        };
+        let v = &mut self.vars[slot];
+        v.used = true;
+        v.name_len = name.len();
+        v.name[..name.len()].copy_from_slice(name.as_bytes());
+        v.val_len = val.len();
+        v.val[..val.len()].copy_from_slice(val.as_bytes());
+        true
+    }
+
+    pub fn get_var(&self, name: &str) -> Option<&str> {
+        self.vars.iter().find(|v| v.used && v.name() == name).map(|v| v.val())
+    }
+
+    pub fn unset_var(&mut self, name: &str) -> bool {
+        if let Some(i) = self.vars.iter().position(|v| v.used && v.name() == name) {
+            self.vars[i] = Var::empty();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn vars(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.vars.iter().filter(|v| v.used).map(|v| (v.name(), v.val()))
     }
 
     /// Prints the miloOS boot banner and seeds default system notes.
