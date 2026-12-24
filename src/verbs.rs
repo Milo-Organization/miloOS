@@ -16,49 +16,207 @@ pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction
 
     match verb {
         "help" => {
-            out.write_line("verbs (records):");
-            out.write_line("  keep <name> <text>  create or replace a record");
-            out.write_line("  touch <name>        create an empty record if missing");
-            out.write_line("  show <name>         display a record and its tags");
-            out.write_line("  list                list all records");
-            out.write_line("  copy <from> <to>    duplicate a record");
-            out.write_line("  rename <old> <new>  rename a record");
-            out.write_line("  append <name> <txt> append text to a record");
-            out.write_line("  drop <name>         remove a record");
-            out.write_line("  tag <name> <tag>    attach a tag");
-            out.write_line("  untag <name> <tag>  remove a tag");
-            out.write_line("  find <tag>          find records with a tag");
-            out.write_line("  stat <name>         show byte length and tag count");
-            out.write_line("verbs (text):");
-            out.write_line("  say <text>          print text");
-            out.write_line("  search <text>       search inside all record bodies");
-            out.write_line("  count <name>        count lines, words, and bytes");
-            out.write_line("  head <name> [n]     first n lines (or words)");
-            out.write_line("  tail <name> [n]     last n lines (or words)");
-            out.write_line("  diff <a> <b>        compare two records");
-            out.write_line("  upper <text>        convert text to UPPERCASE");
-            out.write_line("  lower <text>        convert text to lowercase");
-            out.write_line("  reverse <text>      reverse characters");
-            out.write_line("  sort <name>         sort words in a record");
-            out.write_line("  unique <name>       deduplicate words in a record");
-            out.write_line("  number <name>       print record with index numbers");
-            out.write_line("verbs (math & data):");
-            out.write_line("  calc <a> <op> <b>   integer math (+ - * / %)");
-            out.write_line("  base <num>          show decimal, hex, and binary");
-            out.write_line("  seq <a> <b>         print integer sequence");
-            out.write_line("  sum <name>          byte checksum of a record");
-            out.write_line("verbs (system & scripting):");
-            out.write_line("  about               miloOS info and stack");
-            out.write_line("  status              store usage and kernel caps");
-            out.write_line("  set <var> <val>     set a variable (e.g. prompt)");
-            out.write_line("  unset <var>         remove a variable");
-            out.write_line("  vars                list variables");
-            out.write_line("  run <record>        run commands in a record (split by ;)");
-            out.write_line("  clear               clear console");
-            out.write_line("  halt                stop miloOS");
+            out.write_line("files & directories (Linux-style, miloOS names):");
+            out.write_line("  peek [path]         list files and folders (ls)");
+            out.write_line("  hop <path>          change directory (cd)");
+            out.write_line("  here                print current directory (pwd)");
+            out.write_line("  mkfold <path>       create directory (mkdir)");
+            out.write_line("  mkfile <path>       create empty file (touch)");
+            out.write_line("  read <path>         print file contents (cat)");
+            out.write_line("  write <path> <text> write text to file (>)");
+            out.write_line("  add <path> <text>   append text to file (>>)");
+            out.write_line("  dupe <src> <dst>    copy file (cp)");
+            out.write_line("  shift <src> <dst>   move/rename file or folder (mv)");
+            out.write_line("  toss <path>         delete file or empty folder (rm)");
+            out.write_line("  match <text> <path> search text in file (grep)");
+            out.write_line("  tally <path>        count lines, words, bytes (wc)");
+            out.write_line("  top <path> [n]      first n words/lines (head)");
+            out.write_line("  end <path> [n]      last n words/lines (tail)");
+            out.write_line("  compare <a> <b>     compare two files (diff)");
+            out.write_line("  wipe                clear screen (clear)");
+            out.write_line("  info                system info (uname -a)");
+            out.write_line("verbs (text & math):");
+            out.write_line("  say | upper | lower | reverse | sort | unique | number");
+            out.write_line("  calc | base | seq | sum | set | unset | vars | run");
             out.write_line("verbs (unoKernel runtime):");
             out.write_line("  edit <name> | sysinfo | uptime | time | sleep <ms>");
             out.write_line("  save | load | spawn <prog> | bg <prog> | jobs | wait <id> | kill <id>");
+        }
+        "peek" => {
+            let target = rest.trim();
+            match sys.fs.resolve(target) {
+                Ok(dir_id) => {
+                    let mut any = false;
+                    for node in sys.fs.children(dir_id) {
+                        any = true;
+                        out.write_str(node.name());
+                        if node.kind() == crate::fs::NodeKind::Dir {
+                            out.write_str("/");
+                        }
+                        out.write_line("");
+                    }
+                    if !any {
+                        out.write_line("(empty)");
+                    }
+                }
+                Err(e) => write_fs_err(out, e),
+            }
+        }
+        "hop" => {
+            let target = if rest.trim().is_empty() { "/home" } else { rest.trim() };
+            if let Err(e) = sys.fs.hop(target) {
+                write_fs_err(out, e);
+            }
+        }
+        "here" => {
+            let mut pbuf = [0u8; crate::fs::MAX_PATH];
+            out.write_line(sys.fs.here(&mut pbuf));
+        }
+        "mkfold" => {
+            let path = rest.trim();
+            if path.is_empty() {
+                out.write_line("usage: mkfold <path>");
+            } else if let Err(e) = sys.fs.mkfold(path) {
+                write_fs_err(out, e);
+            }
+        }
+        "mkfile" => {
+            let path = rest.trim();
+            if path.is_empty() {
+                out.write_line("usage: mkfile <path>");
+            } else if let Err(e) = sys.fs.mkfile(path) {
+                write_fs_err(out, e);
+            }
+        }
+        "read" => {
+            let path = rest.trim();
+            if path.is_empty() {
+                out.write_line("usage: read <path>");
+            } else {
+                match sys.fs.read(path) {
+                    Ok(data) => out.write_line(data),
+                    Err(e) => write_fs_err(out, e),
+                }
+            }
+        }
+        "write" => {
+            let (path, text) = split_once_ws(rest);
+            if path.is_empty() {
+                out.write_line("usage: write <path> <text>");
+            } else if let Err(e) = sys.fs.write(path, text) {
+                write_fs_err(out, e);
+            }
+        }
+        "add" => {
+            let (path, text) = split_once_ws(rest);
+            if path.is_empty() {
+                out.write_line("usage: add <path> <text>");
+            } else if let Err(e) = sys.fs.add(path, text) {
+                write_fs_err(out, e);
+            }
+        }
+        "dupe" => {
+            let (src, dst) = split_once_ws(rest);
+            if src.is_empty() || dst.is_empty() {
+                out.write_line("usage: dupe <src> <dst>");
+            } else if let Err(e) = sys.fs.dupe(src, dst) {
+                write_fs_err(out, e);
+            }
+        }
+        "shift" => {
+            let (src, dst) = split_once_ws(rest);
+            if src.is_empty() || dst.is_empty() {
+                out.write_line("usage: shift <src> <dst>");
+            } else if let Err(e) = sys.fs.shift(src, dst) {
+                write_fs_err(out, e);
+            }
+        }
+        "toss" => {
+            let path = rest.trim();
+            if path.is_empty() {
+                out.write_line("usage: toss <path>");
+            } else if let Err(e) = sys.fs.toss(path) {
+                write_fs_err(out, e);
+            }
+        }
+        "match" => {
+            let (needle, path) = split_once_ws(rest);
+            if needle.is_empty() || path.is_empty() {
+                out.write_line("usage: match <text> <path>");
+            } else if let Ok(data) = sys.fs.read(path) {
+                if data.contains(needle) {
+                    out.write_line(data);
+                } else {
+                    out.write_line("(no match)");
+                }
+            } else {
+                out.write_line("file not found");
+            }
+        }
+        "tally" => {
+            let path = rest.trim();
+            match sys.fs.read(path) {
+                Ok(data) => {
+                    let bytes = data.len() as u64;
+                    let words = data.split_ascii_whitespace().count() as u64;
+                    let lines = if data.is_empty() { 0 } else { data.lines().count() as u64 };
+                    out.write_str("lines: ");
+                    out.write_u64(lines);
+                    out.write_str(" words: ");
+                    out.write_u64(words);
+                    out.write_str(" bytes: ");
+                    out.write_u64(bytes);
+                    out.write_line("");
+                }
+                Err(e) => write_fs_err(out, e),
+            }
+        }
+        "top" => {
+            let (path, n_s) = split_once_ws(rest);
+            let n = n_s.parse::<usize>().unwrap_or(5);
+            match sys.fs.read(path) {
+                Ok(data) => {
+                    for w in data.split_ascii_whitespace().take(n) {
+                        out.write_line(w);
+                    }
+                }
+                Err(e) => write_fs_err(out, e),
+            }
+        }
+        "end" => {
+            let (path, n_s) = split_once_ws(rest);
+            let n = n_s.parse::<usize>().unwrap_or(5);
+            match sys.fs.read(path) {
+                Ok(data) => {
+                    let total = data.split_ascii_whitespace().count();
+                    for w in data.split_ascii_whitespace().skip(total.saturating_sub(n)) {
+                        out.write_line(w);
+                    }
+                }
+                Err(e) => write_fs_err(out, e),
+            }
+        }
+        "compare" => {
+            let (a_p, b_p) = split_once_ws(rest);
+            let (Ok(a), Ok(b)) = (sys.fs.read(a_p), sys.fs.read(b_p)) else {
+                out.write_line("usage: compare <a> <b> (both files must exist)");
+                return LoopAction::Continue;
+            };
+            if a == b {
+                out.write_line("identical");
+            } else {
+                out.write_str("- ");
+                out.write_line(a);
+                out.write_str("+ ");
+                out.write_line(b);
+            }
+        }
+        "wipe" => out.clear(),
+        "info" => {
+            out.write_str(crate::OS_NAME);
+            out.write_str(" ");
+            out.write_line(crate::OS_VERSION);
+            out.write_line(crate::STACK_LINE);
         }
         "about" => {
             out.write_str(crate::OS_NAME);
@@ -657,6 +815,23 @@ fn write_radix(out: &mut dyn Console, mut value: u64, radix: u64) {
 fn write_cap(out: &mut dyn Console, name: &str, ready: bool) {
     out.write_str(if ready { "  [ok] " } else { "  [..] " });
     out.write_line(name);
+}
+
+fn write_fs_err(out: &mut dyn Console, err: crate::fs::FsError) {
+    use crate::fs::FsError;
+    let msg = match err {
+        FsError::Full => "filesystem is full",
+        FsError::NotFound => "not found",
+        FsError::AlreadyExists => "already exists",
+        FsError::NotADir => "not a directory",
+        FsError::NotAFile => "not a file",
+        FsError::DirNotEmpty => "directory is not empty",
+        FsError::IsRoot => "cannot modify root directory",
+        FsError::InvalidPath => "invalid path",
+        FsError::NameTooLong => "name is too long",
+        FsError::DataTooLong => "file data is too long",
+    };
+    out.write_line(msg);
 }
 
 fn write_store_err(out: &mut dyn Console, err: StoreError) {

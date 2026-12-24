@@ -9,11 +9,13 @@
 pub mod caps;
 pub mod console;
 pub mod diskfs;
+pub mod fs;
 pub mod store;
 pub mod verbs;
 
 use caps::KernelCaps;
 use console::{Console, LoopAction};
+use fs::Fs;
 use store::ObjectStore;
 
 pub const OS_NAME: &str = "miloOS";
@@ -60,6 +62,7 @@ impl Var {
 pub struct System {
     pub caps: KernelCaps,
     pub store: ObjectStore,
+    pub fs: Fs,
     vars: [Var; MAX_VARS],
 }
 
@@ -68,6 +71,7 @@ impl System {
         Self {
             caps,
             store: ObjectStore::new(),
+            fs: Fs::new(),
             vars: [Var::empty(); MAX_VARS],
         }
     }
@@ -115,11 +119,12 @@ impl System {
         out.write_line(STACK_LINE);
         out.write_str("version: ");
         out.write_line(OS_VERSION);
+        self.fs.seed_defaults();
         let _ = self.store.keep("welcome", "Welcome to miloOS. Type 'help' for verbs.");
         let _ = self.store.tag("welcome", "system");
         let _ = self.store.keep("stack", STACK_LINE);
         let _ = self.store.tag("stack", "system");
-        out.write_line("ready. type 'help' to list verbs.");
+        out.write_line("ready. type 'help' to list commands.");
     }
 
     /// Executes a single verb command line against this system.
