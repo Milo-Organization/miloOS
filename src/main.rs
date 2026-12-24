@@ -1,4 +1,4 @@
-//! miloOS interactive user-space program for unoKernel 0.3.0+.
+//! miloOS interactive user-space program for unoKernel 0.4.0+.
 //!
 //! Build with:
 //!   cargo build --release --features uno-app --target x86_64-unknown-none
@@ -10,9 +10,16 @@ use milo_os::caps::KernelCaps;
 use milo_os::console::{Console, LoopAction};
 use milo_os::diskfs::{self, BLOCK_SIZE, Superblock};
 use milo_os::System;
+use milo_os::unofs::AnyFiles;
+use uno::mouse::Mouse;
+use uno::{Error, files, mouse, network, sound};
 
 const MAX_JOBS: usize = 8;
 const MAX_PAYLOAD: usize = BLOCK_SIZE * 2;
+/// Has the records, in the format that `diskfs` describes.
+const STORE: &str = "/etc/records";
+
+type UnoSystem = System<AnyFiles>;
 
 struct UnoConsole;
 
@@ -43,26 +50,28 @@ uno::program!(main);
 
 fn main(_argument: &str) {
     let mut out = UnoConsole;
-    let has_storage = uno::storage::size().is_ok();
+    let (disk, problem) = AnyFiles::open();
+    let on_disk = disk.is_on_disk();
     let caps = KernelCaps {
-        framebuffer: true,
-        serial: true,
-        frame_alloc: true,
-        paging: true,
-        exceptions: true,
-        keyboard_input: true,
-        timer_irqs: true,
-        block_storage: has_storage,
-        user_mode: true,
-        multitasking: true,
+        block_storage: on_disk,
+        filesystem: on_disk,
+        mouse: mouse::read_within(Mouse::default(), 0).is_ok(),
+        sound: sound::volume().is_ok(),
+        // The network may still be about to give out an address.
+        network: network::own_address() != Err(Error::NoDevice),
+        ..KernelCaps::UNOKERNEL_V0_4
     };
 
-    let mut sys = System::new(caps);
+    let mut sys = System::with_files(caps, disk);
     sys.boot(&mut out);
-
-    if has_storage && load_store(&mut sys) {
-        uno::println!("store: loaded from disk (superblock v1 + checksum ok)");
+    if let Err(error) = problem {
+        uno::println!("files are only in memory: {error}");
     }
+
+    if on_disk && load_store(&mut sys) {
+        uno::println!("store: loaded from {STORE} (checksum ok)");
+    }
+    let mut saved = store_checksum(&sys);
 
     // Run startup script record if defined.
     if sys.store.show("startup").is_some() {
@@ -75,6 +84,13 @@ fn main(_argument: &str) {
     let mut buf = [0u8; 192];
 
     loop {
+        // Nobody has to remember to save.
+        if on_disk && store_checksum(&sys) != saved {
+            match save_store(&sys) {
+                Ok(()) => saved = store_checksum(&sys),
+                Err(error) => uno::println!("store: not saved, {error}"),
+            }
+        }
         let prompt = sys.get_var("prompt").unwrap_or("milo> ");
         uno::print!("{prompt}");
         let line = uno::read_line(&mut buf);
@@ -87,10 +103,8 @@ fn main(_argument: &str) {
                 Ok(secs) => uno::println!("clock: {secs} s since 1970-01-01"),
                 Err(e) => uno::println!("clock: unavailable ({e:?})"),
             }
-            match uno::storage::size() {
-                Ok(blocks) => uno::println!("storage: {blocks} blocks ({} KiB)", blocks * 4),
-                Err(_) => uno::println!("storage: none"),
-            }
+            show_space();
+            show_address();
             uno::println!("records: {} / {}", sys.store.count(), sys.store.capacity());
             continue;
         }
@@ -114,10 +128,9 @@ fn main(_argument: &str) {
             continue;
         }
         if trimmed == "save" {
-            if save_store(&sys) {
-                uno::println!("store: saved (multi-block v1 + checksum)");
-            } else {
-                uno::println!("store: save failed (no storage partition?)");
+            match save_store(&sys) {
+                Ok(()) => uno::println!("store: saved to {STORE}"),
+                Err(error) => uno::println!("store: not saved, {error}"),
             }
             continue;
         }
@@ -128,6 +141,34 @@ fn main(_argument: &str) {
                 uno::println!("store: no valid saved store found");
             }
             continue;
+        }
+        let (verb, rest) = split_prog_arg(trimmed);
+        match verb {
+            "space" => {
+                show_space();
+                continue;
+            }
+            "beep" => {
+                beep(rest);
+                continue;
+            }
+            "volume" => {
+                change_volume(rest);
+                continue;
+            }
+            "network" => {
+                show_address();
+                continue;
+            }
+            "ping" => {
+                ping(rest);
+                continue;
+            }
+            "mouse" => {
+                show_mouse();
+                continue;
+            }
+            _ => {}
         }
         if let Some(name) = trimmed.strip_prefix("edit ") {
             run_editor(&mut sys, name.trim());
@@ -218,7 +259,7 @@ fn split_prog_arg(rest: &str) -> (&str, &str) {
     }
 }
 
-fn run_editor(sys: &mut System, name: &str) {
+fn run_editor(sys: &mut UnoSystem, name: &str) {
     if name.is_empty() {
         uno::println!("usage: edit <name>");
         return;
@@ -273,44 +314,127 @@ fn run_editor(sys: &mut System, name: &str) {
     }
 }
 
-fn save_store(sys: &System) -> bool {
-    let mut payload = [0u8; MAX_PAYLOAD];
-    let sb = diskfs::encode_store(&sys.store, &mut payload);
-    let mut sb_block = [0u8; BLOCK_SIZE];
-    sb.encode(&mut sb_block);
-    if uno::storage::write(0, &sb_block).is_err() {
-        return false;
-    }
-    for i in 0..sb.data_blocks as usize {
-        let mut block = [0u8; BLOCK_SIZE];
-        let start = i * BLOCK_SIZE;
-        let end = (start + BLOCK_SIZE).min(sb.payload_len);
-        if start < end {
-            block[..end - start].copy_from_slice(&payload[start..end]);
+fn show_space() {
+    match files::space() {
+        Ok((total, free)) => {
+            uno::println!("files: {} KiB used of {} KiB", (total - free) / 1024, total / 1024);
         }
-        if uno::storage::write((i + 1) as u64, &block).is_err() {
-            return false;
-        }
+        Err(error) => uno::println!("files: none, {error}"),
     }
-    true
 }
 
-fn load_store(sys: &mut System) -> bool {
-    let mut sb_block = [0u8; BLOCK_SIZE];
-    if uno::storage::read(0, &mut sb_block).is_err() {
-        return false;
+fn show_address() {
+    match network::own_address() {
+        Ok(address) => uno::println!("network: {address}"),
+        Err(error) => uno::println!("network: none, {error}"),
     }
-    let Some(sb) = Superblock::decode(&sb_block) else {
-        return false;
+}
+
+fn ping(name: &str) {
+    if name.is_empty() {
+        uno::println!("usage: ping <address>");
+        return;
+    }
+    let result = network::look_up(name).and_then(|address| {
+        let time = network::ping(address, 2000)?;
+        uno::println!("{address} answered after {}.{:03} ms", time / 1000, time % 1000);
+        Ok(())
+    });
+    if let Err(error) = result {
+        uno::println!("ping: {error}");
+    }
+}
+
+/// Plays a short tone.
+fn beep(frequency: &str) {
+    const COUNT: u32 = sound::RATE / 4;
+
+    let frequency = match frequency {
+        "" => 880,
+        text => match text.parse::<u32>() {
+            Ok(frequency @ 20..=20_000) => frequency,
+            _ => {
+                uno::println!("usage: beep [20-20000]");
+                return;
+            }
+        },
     };
-    let blocks = (sb.data_blocks as usize).min(MAX_PAYLOAD / BLOCK_SIZE);
-    let mut payload = [0u8; MAX_PAYLOAD];
-    for i in 0..blocks {
-        let mut block = [0u8; BLOCK_SIZE];
-        if uno::storage::read((i + 1) as u64, &mut block).is_err() {
-            return false;
+    let mut samples = [sound::Sample::default(); 480];
+    for start in (0..COUNT).step_by(samples.len()) {
+        for (place, sample) in (start..COUNT).zip(&mut samples) {
+            let is_up = (place * frequency * 2 / sound::RATE).is_multiple_of(2);
+            // Gets quieter, so that it does not end with a click.
+            let loudness = ((COUNT - place) * 4000 / COUNT) as i16;
+            *sample = [if is_up { loudness } else { -loudness }; 2];
         }
-        payload[i * BLOCK_SIZE..(i + 1) * BLOCK_SIZE].copy_from_slice(&block);
+        let count = samples.len().min((COUNT - start) as usize);
+        if let Err(error) = sound::play(&samples[..count]) {
+            uno::println!("beep: {error}");
+            return;
+        }
     }
-    diskfs::decode_store(&sb, &payload, &mut sys.store)
+}
+
+fn change_volume(volume: &str) {
+    if !volume.is_empty() {
+        match volume.parse::<u8>() {
+            Ok(volume @ 0..=100) => {
+                if let Err(error) = sound::set_volume(volume) {
+                    uno::println!("volume: {error}");
+                    return;
+                }
+            }
+            _ => {
+                uno::println!("usage: volume [0-100]");
+                return;
+            }
+        }
+    }
+    match sound::volume() {
+        Ok(volume) => uno::println!("volume: {volume}"),
+        Err(error) => uno::println!("volume: {error}"),
+    }
+}
+
+/// Shows where someone clicks, until a key is pressed.
+fn show_mouse() {
+    let Ok(mut known) = mouse::read_within(Mouse::default(), 0) else {
+        uno::println!("mouse: none");
+        return;
+    };
+    uno::println!("click somewhere, or press a key to stop");
+    while uno::read_key_within(0).is_none() {
+        let Ok(now) = mouse::read_within(known, 100) else {
+            continue;
+        };
+        if now.presses != known.presses {
+            uno::println!("clicked at {}, {}", now.x, now.y);
+        }
+        known = now;
+    }
+}
+
+/// Changes whenever the records do.
+fn store_checksum(sys: &UnoSystem) -> u32 {
+    let mut payload = [0u8; MAX_PAYLOAD];
+    diskfs::encode_store(&sys.store, &mut payload).checksum
+}
+
+/// Writes all records at once. If the power fails in the middle, the old ones
+/// are still there.
+fn save_store(sys: &UnoSystem) -> Result<(), Error> {
+    let mut data = [0u8; BLOCK_SIZE + MAX_PAYLOAD];
+    let (head, payload) = data.split_first_chunk_mut().expect("it is bigger");
+    let sb = diskfs::encode_store(&sys.store, payload);
+    sb.encode(head);
+    files::write(STORE, &data[..BLOCK_SIZE + sb.payload_len])
+}
+
+fn load_store(sys: &mut UnoSystem) -> bool {
+    let mut data = [0u8; BLOCK_SIZE + MAX_PAYLOAD];
+    if files::read(STORE, 0, &mut data).is_err() {
+        return false;
+    }
+    let (head, payload) = data.split_first_chunk().expect("it is bigger");
+    Superblock::decode(head).is_some_and(|sb| diskfs::decode_store(&sb, payload, &mut sys.store))
 }

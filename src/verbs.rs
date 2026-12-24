@@ -4,9 +4,10 @@
 
 use crate::System;
 use crate::console::{Console, LoopAction};
+use crate::fs::{Files, FsError, Lines, NodeKind};
 use crate::store::StoreError;
 
-pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction {
+pub fn execute<F: Files>(sys: &mut System<F>, raw: &str, out: &mut dyn Console) -> LoopAction {
     let line = raw.trim();
     if line.is_empty() {
         return LoopAction::Continue;
@@ -41,24 +42,19 @@ pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction
             out.write_line("verbs (unoKernel runtime):");
             out.write_line("  edit <name> | sysinfo | uptime | time | sleep <ms>");
             out.write_line("  save | load | spawn <prog> | bg <prog> | jobs | wait <id> | kill <id>");
+            out.write_line("  space | beep [hz] | volume [0-100] | network | ping <address> | mouse");
         }
         "peek" => {
             let target = rest.trim();
-            match sys.fs.resolve(target) {
-                Ok(dir_id) => {
-                    let mut any = false;
-                    for node in sys.fs.children(dir_id) {
-                        any = true;
-                        out.write_str(node.name());
-                        if node.kind() == crate::fs::NodeKind::Dir {
-                            out.write_str("/");
-                        }
-                        out.write_line("");
-                    }
-                    if !any {
-                        out.write_line("(empty)");
-                    }
-                }
+            let mut any = false;
+            let result = sys.fs.list(target, &mut |name, kind| {
+                any = true;
+                out.write_str(name);
+                out.write_line(if kind == NodeKind::Dir { "/" } else { "" });
+            });
+            match result {
+                Ok(()) if !any => out.write_line("(empty)"),
+                Ok(()) => {}
                 Err(e) => write_fs_err(out, e),
             }
         }
@@ -92,11 +88,8 @@ pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction
             let path = rest.trim();
             if path.is_empty() {
                 out.write_line("usage: read <path>");
-            } else {
-                match sys.fs.read(path) {
-                    Ok(data) => out.write_line(data),
-                    Err(e) => write_fs_err(out, e),
-                }
+            } else if let Err(e) = write_lines(&sys.fs, path, "", out) {
+                write_fs_err(out, e);
             }
         }
         "write" => {
@@ -143,29 +136,22 @@ pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction
             let (needle, path) = split_once_ws(rest);
             if needle.is_empty() || path.is_empty() {
                 out.write_line("usage: match <text> <path>");
-            } else if let Ok(data) = sys.fs.read(path) {
-                if data.contains(needle) {
-                    out.write_line(data);
-                } else {
-                    out.write_line("(no match)");
-                }
             } else {
-                out.write_line("file not found");
+                match write_lines(&sys.fs, path, needle, out) {
+                    Ok(true) => {}
+                    Ok(false) => out.write_line("(no match)"),
+                    Err(e) => write_fs_err(out, e),
+                }
             }
         }
         "tally" => {
-            let path = rest.trim();
-            match sys.fs.read(path) {
-                Ok(data) => {
-                    let bytes = data.len() as u64;
-                    let words = data.split_ascii_whitespace().count() as u64;
-                    let lines = if data.is_empty() { 0 } else { data.lines().count() as u64 };
-                    out.write_str("lines: ");
-                    out.write_u64(lines);
-                    out.write_str(" words: ");
-                    out.write_u64(words);
-                    out.write_str(" bytes: ");
-                    out.write_u64(bytes);
+            let mut counts = [0u64; 3];
+            match count_file(&sys.fs, rest.trim(), &mut counts) {
+                Ok(()) => {
+                    for (name, count) in ["lines: ", " words: ", " bytes: "].into_iter().zip(counts) {
+                        out.write_str(name);
+                        out.write_u64(count);
+                    }
                     out.write_line("");
                 }
                 Err(e) => write_fs_err(out, e),
@@ -173,42 +159,27 @@ pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction
         }
         "top" => {
             let (path, n_s) = split_once_ws(rest);
-            let n = n_s.parse::<usize>().unwrap_or(5);
-            match sys.fs.read(path) {
-                Ok(data) => {
-                    for w in data.split_ascii_whitespace().take(n) {
-                        out.write_line(w);
-                    }
-                }
-                Err(e) => write_fs_err(out, e),
+            let n = n_s.parse::<u64>().unwrap_or(5);
+            if let Err(e) = write_words(&sys.fs, path, 0, n, out) {
+                write_fs_err(out, e);
             }
         }
         "end" => {
             let (path, n_s) = split_once_ws(rest);
-            let n = n_s.parse::<usize>().unwrap_or(5);
-            match sys.fs.read(path) {
-                Ok(data) => {
-                    let total = data.split_ascii_whitespace().count();
-                    for w in data.split_ascii_whitespace().skip(total.saturating_sub(n)) {
-                        out.write_line(w);
-                    }
-                }
-                Err(e) => write_fs_err(out, e),
+            let n = n_s.parse::<u64>().unwrap_or(5);
+            let mut counts = [0u64; 3];
+            let result = count_file(&sys.fs, path, &mut counts)
+                .and_then(|()| write_words(&sys.fs, path, counts[1].saturating_sub(n), n, out));
+            if let Err(e) = result {
+                write_fs_err(out, e);
             }
         }
         "compare" => {
-            let (a_p, b_p) = split_once_ws(rest);
-            let (Ok(a), Ok(b)) = (sys.fs.read(a_p), sys.fs.read(b_p)) else {
-                out.write_line("usage: compare <a> <b> (both files must exist)");
-                return LoopAction::Continue;
-            };
-            if a == b {
-                out.write_line("identical");
-            } else {
-                out.write_str("- ");
-                out.write_line(a);
-                out.write_str("+ ");
-                out.write_line(b);
+            let (a, b) = split_once_ws(rest);
+            if a.is_empty() || b.is_empty() {
+                out.write_line("usage: compare <a> <b>");
+            } else if let Err(e) = compare_files(&sys.fs, a, b, out) {
+                write_fs_err(out, e);
             }
         }
         "wipe" => out.clear(),
@@ -248,6 +219,10 @@ pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction
             write_cap(out, "block_storage", sys.caps.block_storage);
             write_cap(out, "user_mode", sys.caps.user_mode);
             write_cap(out, "multitasking", sys.caps.multitasking);
+            write_cap(out, "filesystem", sys.caps.filesystem);
+            write_cap(out, "mouse", sys.caps.mouse);
+            write_cap(out, "sound", sys.caps.sound);
+            write_cap(out, "network", sys.caps.network);
         }
         "list" => {
             let mut any = false;
@@ -771,6 +746,98 @@ pub fn execute(sys: &mut System, raw: &str, out: &mut dyn Console) -> LoopAction
     LoopAction::Continue
 }
 
+/// Counts the lines, words and bytes of a file.
+fn count_file<F: Files>(files: &F, path: &str, counts: &mut [u64; 3]) -> Result<(), FsError> {
+    let mut buf = [0; 512];
+    let mut offset = 0;
+    let mut last = b'\n';
+    loop {
+        let count = files.read_at(path, offset, &mut buf)?;
+        if count == 0 {
+            break;
+        }
+        for &byte in &buf[..count] {
+            counts[0] += u64::from(byte == b'\n');
+            counts[1] += u64::from(last.is_ascii_whitespace() && !byte.is_ascii_whitespace());
+            last = byte;
+        }
+        offset += count as u64;
+    }
+    // The last line does not need an end.
+    counts[0] += u64::from(offset > 0 && last != b'\n');
+    counts[2] = offset;
+    Ok(())
+}
+
+/// Shows some words of a file, one per line.
+fn write_words<F: Files>(
+    files: &F,
+    path: &str,
+    first: u64,
+    count: u64,
+    out: &mut dyn Console,
+) -> Result<(), FsError> {
+    let mut lines = Lines::new(files, path);
+    let mut place = 0;
+    while let Some(line) = lines.next_line()? {
+        for word in line.split_ascii_whitespace() {
+            if place >= first && place - first < count {
+                out.write_line(word);
+            }
+            place += 1;
+        }
+    }
+    Ok(())
+}
+
+/// Shows the lines of a file that have a text in them, or all of them.
+fn write_lines<F: Files>(
+    files: &F,
+    path: &str,
+    needle: &str,
+    out: &mut dyn Console,
+) -> Result<bool, FsError> {
+    let mut lines = Lines::new(files, path);
+    let mut any = false;
+    while let Some(line) = lines.next_line()? {
+        if line.contains(needle) {
+            any = true;
+            out.write_line(line);
+        }
+    }
+    Ok(any)
+}
+
+/// Shows the first difference between two files.
+fn compare_files<F: Files>(
+    files: &F,
+    a: &str,
+    b: &str,
+    out: &mut dyn Console,
+) -> Result<(), FsError> {
+    let mut a = Lines::new(files, a);
+    let mut b = Lines::new(files, b);
+    let mut number = 1;
+    loop {
+        let (a, b) = (a.next_line()?, b.next_line()?);
+        if a != b {
+            out.write_str("different from line ");
+            out.write_u64(number);
+            out.write_line(" on:");
+            for (mark, line) in [("- ", a), ("+ ", b)] {
+                out.write_str(mark);
+                out.write_line(line.unwrap_or("(end of file)"));
+            }
+            return Ok(());
+        }
+        if a.is_none() {
+            out.write_line("identical");
+            return Ok(());
+        }
+        number += 1;
+    }
+}
+
 fn split_once_ws(s: &str) -> (&str, &str) {
     let s = s.trim_start();
     if let Some(pos) = s.find(|c: char| c.is_ascii_whitespace()) {
@@ -817,8 +884,7 @@ fn write_cap(out: &mut dyn Console, name: &str, ready: bool) {
     out.write_line(name);
 }
 
-fn write_fs_err(out: &mut dyn Console, err: crate::fs::FsError) {
-    use crate::fs::FsError;
+pub(crate) fn write_fs_err(out: &mut dyn Console, err: FsError) {
     let msg = match err {
         FsError::Full => "filesystem is full",
         FsError::NotFound => "not found",
@@ -830,6 +896,9 @@ fn write_fs_err(out: &mut dyn Console, err: crate::fs::FsError) {
         FsError::InvalidPath => "invalid path",
         FsError::NameTooLong => "name is too long",
         FsError::DataTooLong => "file data is too long",
+        FsError::NoStorage => "there is no disk for files",
+        FsError::Damaged => "the disk is damaged there",
+        FsError::DeviceFailed => "the disk reports a problem",
     };
     out.write_line(msg);
 }
@@ -869,6 +938,31 @@ mod tests {
         execute(&mut sys, "status", &mut out);
         assert!(out.contains("[ok] framebuffer"));
         assert!(out.contains("[..] keyboard_input"));
+    }
+
+    #[test]
+    fn file_verbs_work() {
+        let mut sys = System::new(KernelCaps::UNOKERNEL_V0_2);
+        let mut out = TestConsole::new();
+        for line in ["mkfold a", "write a/x one two", "add a/x three", "dupe a/x a/y", "peek a"] {
+            execute(&mut sys, line, &mut out);
+        }
+        assert_eq!(out.text(), "x\ny\n");
+        execute(&mut sys, "compare a/x a/y", &mut out);
+        assert!(out.contains("identical"));
+        execute(&mut sys, "write a/y one", &mut out);
+        execute(&mut sys, "compare a/x a/y", &mut out);
+        assert!(out.contains("different from line 1 on:\n- one twothree\n+ one\n"));
+        execute(&mut sys, "tally a/x", &mut out);
+        assert!(out.contains("lines: 1 words: 2 bytes: 12"));
+        out.clear();
+        execute(&mut sys, "end a/x 1", &mut out);
+        assert_eq!(out.text(), "twothree\n");
+        out.clear();
+        execute(&mut sys, "match two a/x", &mut out);
+        execute(&mut sys, "match four a/x", &mut out);
+        execute(&mut sys, "read nothing", &mut out);
+        assert_eq!(out.text(), "one twothree\n(no match)\nnot found\n");
     }
 
     #[test]

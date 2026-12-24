@@ -1,13 +1,16 @@
-//! Hierarchical virtual filesystem for miloOS.
+//! Hierarchical filesystem for miloOS.
 //!
-//! No kernel changes required: runs completely in `#![no_std]` user space with
-//! fixed-size memory, supporting real directories, files, relative/absolute
-//! paths, `.`, and `..`.
+//! `Files` is what the verbs need: real directories, files, relative/absolute
+//! paths, `.`, and `..`. On unoKernel 0.4.0 and newer, `unofs::UnoFiles` keeps
+//! them on the disk. `Fs` keeps them in fixed-size memory, for tests and for
+//! devices without a disk for unoKernel.
 
 pub const MAX_NODES: usize = 48;
 pub const MAX_NAME: usize = 24;
 pub const MAX_DATA: usize = 160;
-pub const MAX_PATH: usize = 96;
+pub const MAX_PATH: usize = 256;
+
+pub const WELCOME: &str = "Welcome to miloOS! Try 'help' or 'peek /'.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {
@@ -27,6 +30,72 @@ pub enum FsError {
     InvalidPath,
     NameTooLong,
     DataTooLong,
+    /// There is no disk that files can be on.
+    NoStorage,
+    Damaged,
+    DeviceFailed,
+}
+
+pub trait Files {
+    /// Makes the directories that everyone expects.
+    fn seed_defaults(&mut self) -> Result<(), FsError>;
+    /// Writes the current working directory path into `buf`.
+    fn here<'a>(&self, buf: &'a mut [u8; MAX_PATH]) -> &'a str;
+    fn hop(&mut self, path: &str) -> Result<(), FsError>;
+    fn mkfold(&mut self, path: &str) -> Result<(), FsError>;
+    /// Makes an empty file, unless there is one already.
+    fn mkfile(&mut self, path: &str) -> Result<(), FsError>;
+    fn write(&mut self, path: &str, text: &str) -> Result<(), FsError>;
+    fn add(&mut self, path: &str, extra: &str) -> Result<(), FsError>;
+    /// Copies a file. The destination must not exist yet.
+    fn dupe(&mut self, src: &str, dst: &str) -> Result<(), FsError>;
+    fn shift(&mut self, src: &str, dst: &str) -> Result<(), FsError>;
+    fn toss(&mut self, path: &str) -> Result<(), FsError>;
+    /// Fills `buf` from an offset on, and returns how much there was. That is
+    /// zero at the end of the file.
+    fn read_at(&self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, FsError>;
+    fn list(&self, path: &str, each: &mut dyn FnMut(&str, NodeKind)) -> Result<(), FsError>;
+}
+
+/// The longest line that `Lines` returns in one piece.
+pub const MAX_LINE: usize = 512;
+
+/// Reads a file line by line, however long it is.
+pub struct Lines<'a, F: ?Sized> {
+    files: &'a F,
+    path: &'a str,
+    offset: u64,
+    buf: [u8; MAX_LINE],
+}
+
+impl<'a, F: Files + ?Sized> Lines<'a, F> {
+    pub fn new(files: &'a F, path: &'a str) -> Self {
+        Self { files, path, offset: 0, buf: [0; MAX_LINE] }
+    }
+
+    /// The next line, without its end. Bytes that are not text end it early.
+    pub fn next_line(&mut self) -> Result<Option<&str>, FsError> {
+        let count = self.files.read_at(self.path, self.offset, &mut self.buf)?;
+        if count == 0 {
+            return Ok(None);
+        }
+        let mut data = &self.buf[..count];
+        let mut skip = 0;
+        if let Some(end) = data.iter().position(|&b| b == b'\n') {
+            data = &data[..end];
+            skip = 1;
+        }
+        let text = match core::str::from_utf8(data) {
+            Ok(text) => text,
+            Err(error) => {
+                let valid = error.valid_up_to();
+                skip = if valid == 0 { 1 } else { 0 };
+                core::str::from_utf8(&data[..valid]).unwrap_or("")
+            }
+        };
+        self.offset += (text.len() + skip) as u64;
+        Ok(Some(text.strip_suffix('\r').unwrap_or(text)))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -87,7 +156,7 @@ impl Fs {
         let _ = self.mkfold("/docs");
         let _ = self.mkfold("/tmp");
         let _ = self.write("/etc/version", crate::OS_VERSION);
-        let _ = self.write("/home/welcome", "Welcome to miloOS! Try 'help' or 'peek /'.");
+        let _ = self.write("/home/welcome", WELCOME);
     }
 
     pub fn cwd_id(&self) -> usize {
@@ -215,6 +284,9 @@ impl Fs {
         if self.nodes[src_id].kind != NodeKind::File {
             return Err(FsError::NotAFile);
         }
+        if self.resolve(dst).is_ok() {
+            return Err(FsError::AlreadyExists);
+        }
         let mut buf = [0u8; MAX_DATA];
         let len = self.nodes[src_id].data_len;
         buf[..len].copy_from_slice(&self.nodes[src_id].data[..len]);
@@ -230,6 +302,14 @@ impl Fs {
         let (new_parent, new_name) = self.split_parent(dst)?;
         if new_name.is_empty() || new_name.len() > MAX_NAME {
             return Err(FsError::NameTooLong);
+        }
+        // Nothing could reach a folder that is inside of itself.
+        let mut above = new_parent;
+        while above != 0 {
+            if above == src_id {
+                return Err(FsError::InvalidPath);
+            }
+            above = self.nodes[above].parent;
         }
         if let Some(existing) = self.find_child(new_parent, new_name) {
             if existing != src_id {
@@ -311,9 +391,94 @@ impl Fs {
     }
 }
 
+impl Files for Fs {
+    fn seed_defaults(&mut self) -> Result<(), FsError> {
+        Fs::seed_defaults(self);
+        Ok(())
+    }
+
+    fn here<'a>(&self, buf: &'a mut [u8; MAX_PATH]) -> &'a str {
+        Fs::here(self, buf)
+    }
+
+    fn hop(&mut self, path: &str) -> Result<(), FsError> {
+        Fs::hop(self, path)
+    }
+
+    fn mkfold(&mut self, path: &str) -> Result<(), FsError> {
+        Fs::mkfold(self, path).map(|_| ())
+    }
+
+    fn mkfile(&mut self, path: &str) -> Result<(), FsError> {
+        Fs::mkfile(self, path).map(|_| ())
+    }
+
+    fn write(&mut self, path: &str, text: &str) -> Result<(), FsError> {
+        Fs::write(self, path, text)
+    }
+
+    fn add(&mut self, path: &str, extra: &str) -> Result<(), FsError> {
+        Fs::add(self, path, extra)
+    }
+
+    fn dupe(&mut self, src: &str, dst: &str) -> Result<(), FsError> {
+        Fs::dupe(self, src, dst)
+    }
+
+    fn shift(&mut self, src: &str, dst: &str) -> Result<(), FsError> {
+        Fs::shift(self, src, dst)
+    }
+
+    fn toss(&mut self, path: &str) -> Result<(), FsError> {
+        Fs::toss(self, path)
+    }
+
+    fn read_at(&self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, FsError> {
+        let data = self.read(path)?.as_bytes();
+        let rest = data.get(offset as usize..).unwrap_or(&[]);
+        let count = rest.len().min(buf.len());
+        buf[..count].copy_from_slice(&rest[..count]);
+        Ok(count)
+    }
+
+    fn list(&self, path: &str, each: &mut dyn FnMut(&str, NodeKind)) -> Result<(), FsError> {
+        let id = self.resolve(path)?;
+        if self.nodes[id].kind != NodeKind::Dir {
+            return Err(FsError::NotADir);
+        }
+        for node in self.children(id) {
+            each(node.name(), node.kind());
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_are_read_one_by_one() {
+        let mut fs = Fs::new();
+        fs.write("text", "one\r\n\ntwo \u{e4}\nend").unwrap();
+        let mut lines = Lines::new(&fs, "text");
+        for expected in ["one", "", "two \u{e4}", "end"] {
+            assert_eq!(lines.next_line(), Ok(Some(expected)));
+        }
+        assert_eq!(lines.next_line(), Ok(None));
+        assert_eq!(Lines::new(&fs, "missing").next_line(), Err(FsError::NotFound));
+    }
+
+    #[test]
+    fn a_folder_cannot_move_into_itself() {
+        let mut fs = Fs::new();
+        fs.mkfold("a").unwrap();
+        fs.mkfold("a/b").unwrap();
+        assert_eq!(fs.shift("a", "a/b/c"), Err(FsError::InvalidPath));
+        assert_eq!(fs.shift("a/b", "c"), Ok(()));
+        fs.write("x", "1").unwrap();
+        assert_eq!(fs.dupe("x", "x"), Err(FsError::AlreadyExists));
+    }
 
     #[test]
     fn directories_and_files_work() {

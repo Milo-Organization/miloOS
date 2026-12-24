@@ -1,8 +1,9 @@
 //! miloOS: an original, non-Unix operating system layer for unoKernel.
 //!
 //! Zero third-party dependencies, `#![no_std]` core library.
-//! No POSIX/GNU/Unix conventions: storage is a flat tag-indexed Object Store
-//! and the command engine uses plain verb-based commands instead of a Unix shell.
+//! No POSIX/GNU/Unix conventions: notes live in a flat tag-indexed Object Store,
+//! files live in unoFS, and the command engine uses plain verb-based commands
+//! instead of a Unix shell.
 
 #![no_std]
 
@@ -11,11 +12,13 @@ pub mod console;
 pub mod diskfs;
 pub mod fs;
 pub mod store;
+#[cfg(feature = "uno-app")]
+pub mod unofs;
 pub mod verbs;
 
 use caps::KernelCaps;
 use console::{Console, LoopAction};
-use fs::Fs;
+use fs::{Files, Fs};
 use store::ObjectStore;
 
 pub const OS_NAME: &str = "miloOS";
@@ -59,19 +62,25 @@ impl Var {
 ///
 /// Designed to live on the stack or in a static `BootCell`/`SpinLock` inside
 /// unoKernel without requiring a global heap allocator.
-pub struct System {
+pub struct System<F = Fs> {
     pub caps: KernelCaps,
     pub store: ObjectStore,
-    pub fs: Fs,
+    pub fs: F,
     vars: [Var; MAX_VARS],
 }
 
 impl System {
     pub const fn new(caps: KernelCaps) -> Self {
+        Self::with_files(caps, Fs::new())
+    }
+}
+
+impl<F> System<F> {
+    pub const fn with_files(caps: KernelCaps, fs: F) -> Self {
         Self {
             caps,
             store: ObjectStore::new(),
-            fs: Fs::new(),
+            fs,
             vars: [Var::empty(); MAX_VARS],
         }
     }
@@ -112,14 +121,19 @@ impl System {
     pub fn vars(&self) -> impl Iterator<Item = (&str, &str)> {
         self.vars.iter().filter(|v| v.used).map(|v| (v.name(), v.val()))
     }
+}
 
+impl<F: Files> System<F> {
     /// Prints the miloOS boot banner and seeds default system notes.
     pub fn boot(&mut self, out: &mut dyn Console) {
         out.write_line(OS_NAME);
         out.write_line(STACK_LINE);
         out.write_str("version: ");
         out.write_line(OS_VERSION);
-        self.fs.seed_defaults();
+        if let Err(error) = self.fs.seed_defaults() {
+            out.write_str("files: ");
+            verbs::write_fs_err(out, error);
+        }
         let _ = self.store.keep("welcome", "Welcome to miloOS. Type 'help' for verbs.");
         let _ = self.store.tag("welcome", "system");
         let _ = self.store.keep("stack", STACK_LINE);

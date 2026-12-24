@@ -1,6 +1,6 @@
 //! Multi-block persistent Object Store format for miloOS.
 //!
-//! Layout on `unoKernel`'s 4 KiB block storage:
+//! Layout of the file `/etc/records` in unoFS, in 4 KiB blocks:
 //!   Block 0 (superblock):
 //!     [0..4]   magic b"MLOS"
 //!     [4]      format version (1)

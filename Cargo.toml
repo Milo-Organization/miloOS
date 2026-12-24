@@ -1,6 +1,6 @@
 [package]
 name = "milo_os"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "miloOS: an original, non-Unix operating system layer built from scratch for unoKernel"
 repository = "https://github.com/Milo-Organization/miloOS"
@@ -11,7 +11,7 @@ default = []
 uno-app = ["dep:uno"]
 
 [dependencies]
-uno = { git = "https://github.com/Milo-Organization/unoKernel", optional = true }
+uno = { git = "https://github.com/Milo-Organization/unoKernel", version = "0.4.0", optional = true }
 
 [lib]
 name = "milo_os"

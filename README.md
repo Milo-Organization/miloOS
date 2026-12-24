@@ -4,21 +4,41 @@ The operating system layer made for [unoKernel](https://github.com/Milo-Organiza
 
 miloOS is **not** GNU or Unix-like. It is a `#![no_std]`, zero-dependency Rust core built from scratch around original concepts:
 
-- **Flat, tag-indexed Object Store** (`src/store.rs`): No `/` paths, inodes, symlinks, or POSIX permission bits. Items are named `Record` objects with optional tags, stored in fixed-size memory so no heap allocator is needed.
-- **Plain-English Verb Engine** (`src/verbs.rs`): No Unix shell. Built-in verbs include `help`, `about`, `status`, `list`, `keep`, `show`, `drop`, `tag`, `find`, `calc`, `clear`, and `halt`.
-- **Console abstraction** (`src/console.rs`): Trait-based output so `unoKernel` can wire it directly to its framebuffer and COM1 serial drivers.
-- **Kernel capability tracking** (`src/caps.rs`): Explicitly tracks what `unoKernel 0.2.0` provides today vs. what is still waiting on future kernel updates.
+- **Files and folders** (`src/fs.rs`, `src/unofs.rs`): They live in unoFS, the file system of unoKernel, so they are still there after a restart. On a device without a disk for unoKernel, they stay in memory.
+- **Flat, tag-indexed Object Store** (`src/store.rs`): For short notes. No paths: items are named `Record` objects with optional tags. miloOS saves them to `/etc/records` whenever they change.
+- **Plain-English Verb Engine** (`src/verbs.rs`): No Unix shell. Type `help` for the whole list.
+- **Console abstraction** (`src/console.rs`): Trait-based output, so the core does not depend on hardware.
+- **Kernel capability tracking** (`src/caps.rs`): Tracks what the kernel and the device provide. `status` shows it.
 
-## Waiting on unoKernel
+It has no heap allocator, and needs unoKernel 0.4.0 or newer.
 
-Because `unoKernel 0.2.0` currently provides framebuffer, serial, physical frame allocation, paging, and CPU exception handling (and ends in `cpu::halt()`), the following are intentionally waiting for the kernel to advance:
+## Verbs
 
-- Keyboard / interactive input driver (to drive the verb engine live on screen or serial)
-- Timer interrupts / clock (for uptime, scheduling, and timeouts)
-- Block storage driver (to persist the Object Store beyond RAM)
-- User mode (Ring 3) and multitasking / syscall ABI (to run separate miloOS programs)
+| For | Verbs |
+| --- | --- |
+| Folders | `peek`, `hop`, `here`, `mkfold` |
+| Files | `mkfile`, `read`, `write`, `add`, `dupe`, `shift`, `toss`, `match`, `tally`, `top`, `end`, `compare`, `space` |
+| Records | `keep`, `show`, `list`, `tag`, `find`, `drop`, `edit`, `run`, `save`, `load` |
+| Programs | `spawn`, `bg`, `jobs`, `wait`, `kill` |
+| Sound | `beep`, `volume` |
+| Network | `network`, `ping` |
+| Device | `sysinfo`, `status`, `uptime`, `time`, `sleep`, `mouse` |
+
+`halt` goes back to the prompt of unoKernel. A record with the name `startup` runs when miloOS starts.
 
 No desktop environment (`miloExperienceDE`) is included here.
+
+## Running
+
+Build miloOS, and start it in the virtual machine of unoKernel. This is for a folder that has both repositories in it:
+
+```powershell
+cd miloOS
+cargo build --release --features uno-app --target x86_64-unknown-none
+powershell -ExecutionPolicy Bypass -File ..\unoKernel\tools\run.ps1 -Release -Program target\x86_64-unknown-none\release\miloOS -Autostart 'run miloOS' -Logo logo.png
+```
+
+unoKernel then starts miloOS by itself, and shows its logo in the meantime. On any other disk with unoKernel, put the file `miloOS` into the folder `programs`, and [`autostart.txt`](autostart.txt) and [`logo.png`](logo.png) next to that folder.
 
 ## Testing
 

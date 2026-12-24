@@ -1,0 +1,2 @@
+# unoKernel runs these commands when it starts. Press a key to skip them.
+run miloOS
