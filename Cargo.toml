@@ -5,6 +5,7 @@ version = "26.12.0"
 edition = "2024"
 description = "miloOS: an original, non-Unix operating system layer built from scratch for unoKernel"
 repository = "https://github.com/Milo-Organization/miloOS"
+license = "Apache-2.0"
 publish = false
 
 [features]

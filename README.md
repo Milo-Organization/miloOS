@@ -10,7 +10,7 @@ miloOS is **not** GNU or Unix-like. It is a `#![no_std]`, zero-dependency Rust c
 - **Console abstraction** (`src/console.rs`): Trait-based output, so the core does not depend on hardware.
 - **Kernel capability tracking** (`src/caps.rs`): Tracks what the kernel and the device provide. `status` shows it.
 
-It has no heap allocator, and needs unoKernel 1.5.0 or newer. Versions of miloOS are named after the year and the month, so 26.12 is from December 2026.
+It has no heap allocator, and needs unoKernel 1.5.0 or newer. Versions of miloOS are named after the year and the month, so 26.12 is from December 2026. The [changelog](CHANGELOG.md) says what is new.
 
 ## Verbs
 
@@ -45,6 +45,10 @@ unoKernel then starts miloOS by itself, and shows its logo in the meantime. On a
 ```sh
 cargo test
 ```
+
+## License
+
+miloOS is licensed under the [Apache License 2.0](LICENSE). You can use, change and share it, including commercially. If you distribute it or something based on it, include the license, keep the existing copyright notices, state which files you changed, and carry over the credit in [NOTICE](NOTICE).
 
 ## Contributors
 WeWaffles - Main developer
