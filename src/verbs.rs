@@ -42,7 +42,7 @@ pub fn execute<F: Files>(sys: &mut System<F>, raw: &str, out: &mut dyn Console) 
             out.write_line("verbs (unoKernel runtime):");
             out.write_line("  edit <name> | sysinfo | uptime | time | sleep <ms>");
             out.write_line("  save | load | spawn <prog> | bg <prog> | jobs | wait <id> | kill <id>");
-            out.write_line("  space | beep [hz] | volume [0-100] | network | ping <address> | mouse");
+            out.write_line("  space | beep [hz] | volume [0-100] | network | lookup <name> | ping <address> | mouse");
         }
         "peek" => {
             let target = rest.trim();
@@ -899,6 +899,7 @@ pub(crate) fn write_fs_err(out: &mut dyn Console, err: FsError) {
         FsError::NoStorage => "there is no disk for files",
         FsError::Damaged => "the disk is damaged there",
         FsError::DeviceFailed => "the disk reports a problem",
+        FsError::NotAllowed => "this is not allowed without root",
     };
     out.write_line(msg);
 }

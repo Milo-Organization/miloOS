@@ -4,13 +4,13 @@ The operating system layer made for [unoKernel](https://github.com/Milo-Organiza
 
 miloOS is **not** GNU or Unix-like. It is a `#![no_std]`, zero-dependency Rust core built from scratch around original concepts:
 
-- **Files and folders** (`src/fs.rs`, `src/unofs.rs`): They live in unoFS, the file system of unoKernel, so they are still there after a restart. On a device without a disk for unoKernel, they stay in memory.
+- **Files and folders** (`src/fs.rs`, `src/unofs.rs`): They live in unoFS, the file system of unoKernel, so they are still there after a restart. The top folder `/` of miloOS is the folder of the user who has signed in. On a device without a disk for unoKernel, they stay in memory.
 - **Flat, tag-indexed Object Store** (`src/store.rs`): For short notes. No paths: items are named `Record` objects with optional tags. miloOS saves them to `/etc/records` whenever they change.
 - **Plain-English Verb Engine** (`src/verbs.rs`): No Unix shell. Type `help` for the whole list.
 - **Console abstraction** (`src/console.rs`): Trait-based output, so the core does not depend on hardware.
 - **Kernel capability tracking** (`src/caps.rs`): Tracks what the kernel and the device provide. `status` shows it.
 
-It has no heap allocator, and needs unoKernel 0.4.0 or newer.
+It has no heap allocator, and needs unoKernel 1.5.0 or newer. Versions of miloOS are named after the year and the month, so 26.12 is from December 2026.
 
 ## Verbs
 
@@ -21,7 +21,7 @@ It has no heap allocator, and needs unoKernel 0.4.0 or newer.
 | Records | `keep`, `show`, `list`, `tag`, `find`, `drop`, `edit`, `run`, `save`, `load` |
 | Programs | `spawn`, `bg`, `jobs`, `wait`, `kill` |
 | Sound | `beep`, `volume` |
-| Network | `network`, `ping` |
+| Network | `network`, `lookup`, `ping`. To get or share files, use the programs of unoKernel, as in `spawn fetch example.com` |
 | Device | `sysinfo`, `status`, `uptime`, `time`, `sleep`, `mouse` |
 
 `halt` goes back to the prompt of unoKernel. A record with the name `startup` runs when miloOS starts.

@@ -22,7 +22,12 @@ use fs::{Files, Fs};
 use store::ObjectStore;
 
 pub const OS_NAME: &str = "miloOS";
-pub const OS_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The year and the month, like "26.12".
+pub const OS_VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR")
+);
 pub const STACK_LINE: &str = "unoKernel > miloOS > miloExperienceDE";
 
 pub const MAX_VARS: usize = 16;

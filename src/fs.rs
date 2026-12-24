@@ -34,6 +34,8 @@ pub enum FsError {
     NoStorage,
     Damaged,
     DeviceFailed,
+    /// It belongs to someone else.
+    NotAllowed,
 }
 
 pub trait Files {

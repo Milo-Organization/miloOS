@@ -4,12 +4,12 @@ version = 4
 
 [[package]]
 name = "milo_os"
-version = "0.2.0"
+version = "26.12.0"
 dependencies = [
  "uno",
 ]
 
 [[package]]
 name = "uno"
-version = "0.4.0"
-source = "git+https://github.com/Milo-Organization/unoKernel#3f18ec2d66c5fc5e200ada8eebae409347b4dbe6"
+version = "1.5.0"
+source = "git+https://github.com/Milo-Organization/unoKernel#b6f4b8ba12edb7079d9b81214356c2b1b358256a"

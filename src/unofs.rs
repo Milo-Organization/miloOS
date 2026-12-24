@@ -1,7 +1,12 @@
 //! Files and folders in unoFS, the file system of unoKernel 0.4.0. They are still
 //! there after the device was off.
+//!
+//! Every user has a folder, and may not change anything outside of it. So that is the
+//! top for miloOS: `/docs` is the folder `docs` of the user.
 
 use crate::fs::{Files, Fs, FsError, MAX_PATH, NodeKind};
+use core::fmt::Write;
+use uno::users::{self, Folder};
 use uno::{Error, files};
 
 impl From<Error> for FsError {
@@ -16,9 +21,22 @@ impl From<Error> for FsError {
             Error::Damaged => Self::Damaged,
             Error::NoStorage | Error::NotFormatted => Self::NoStorage,
             Error::BadName => Self::InvalidPath,
+            Error::NotAllowed => Self::NotAllowed,
             _ => Self::DeviceFailed,
         }
     }
+}
+
+/// Has a folder for every USB stick and SD card. These are the same for everyone.
+const DRIVES: &str = "/drives";
+
+/// Where a path of miloOS really is.
+pub fn real(path: &str) -> Result<Folder, FsError> {
+    let is_on_drive = path.strip_prefix(DRIVES).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    let mut full = if path.starts_with('/') && !is_on_drive { users::home() } else { Folder::default() };
+    let path = if path == "/" { "" } else { path };
+    full.write_str(path).map_err(|_| FsError::InvalidPath)?;
+    Ok(full)
 }
 
 /// The kernel keeps track of the current folder, so there is nothing to keep
@@ -28,50 +46,70 @@ pub struct UnoFiles;
 impl Files for UnoFiles {
     /// Makes the usual folders, but not again if someone has deleted them.
     fn seed_defaults(&mut self) -> Result<(), FsError> {
-        let is_first_time = files::describe("/etc/version") == Err(Error::NotFound);
+        let is_first_time = files::describe(real("/etc/version")?.as_str()) == Err(Error::NotFound);
         if is_first_time {
             for folder in ["/home", "/etc", "/docs", "/tmp"] {
-                match files::make_folder(folder) {
+                match files::make_folder(real(folder)?.as_str()) {
                     Ok(()) | Err(Error::AlreadyExists) => {}
                     Err(error) => return Err(error.into()),
                 }
             }
-            files::write("/home/welcome", crate::fs::WELCOME.as_bytes())?;
+            files::write(real("/home/welcome")?.as_str(), crate::fs::WELCOME.as_bytes())?;
         }
         let mut version = [0; 32];
-        let length = files::read("/etc/version", 0, &mut version).unwrap_or(0);
+        let length = files::read(real("/etc/version")?.as_str(), 0, &mut version).unwrap_or(0);
         if version[..length] != *crate::OS_VERSION.as_bytes() {
-            files::write("/etc/version", crate::OS_VERSION.as_bytes())?;
+            files::write(real("/etc/version")?.as_str(), crate::OS_VERSION.as_bytes())?;
         }
         Ok(())
     }
 
     fn here<'a>(&self, buf: &'a mut [u8; MAX_PATH]) -> &'a str {
-        files::folder(buf)
+        let home = users::home();
+        let length = files::folder(buf).len();
+        // The top of miloOS has no name.
+        let start = match files::folder(buf).strip_prefix(home.as_str()) {
+            Some("") => return "/",
+            Some(rest) if rest.starts_with('/') => length - rest.len(),
+            _ => 0,
+        };
+        core::str::from_utf8(&buf[start..length]).unwrap_or("/")
     }
 
     fn hop(&mut self, path: &str) -> Result<(), FsError> {
-        Ok(files::set_folder(path)?)
+        files::set_folder(real(path)?.as_str())?;
+        // Nothing is above the top.
+        let mut buffer = [0; MAX_PATH];
+        let is_outside = !self.here(&mut buffer).starts_with(DRIVES) && {
+            let home = users::home();
+            !files::folder(&mut buffer).starts_with(home.as_str())
+        };
+        if is_outside {
+            files::set_folder(users::home().as_str())?;
+        }
+        Ok(())
     }
 
     fn mkfold(&mut self, path: &str) -> Result<(), FsError> {
-        Ok(files::make_folder(path)?)
+        Ok(files::make_folder(real(path)?.as_str())?)
     }
 
     fn mkfile(&mut self, path: &str) -> Result<(), FsError> {
         // Writing nothing leaves a file that is there already as it is.
-        Ok(files::append(path, b"")?)
+        Ok(files::append(real(path)?.as_str(), b"")?)
     }
 
     fn write(&mut self, path: &str, text: &str) -> Result<(), FsError> {
-        Ok(files::write(path, text.as_bytes())?)
+        Ok(files::write(real(path)?.as_str(), text.as_bytes())?)
     }
 
     fn add(&mut self, path: &str, extra: &str) -> Result<(), FsError> {
-        Ok(files::append(path, extra.as_bytes())?)
+        Ok(files::append(real(path)?.as_str(), extra.as_bytes())?)
     }
 
     fn dupe(&mut self, src: &str, dst: &str) -> Result<(), FsError> {
+        let (src, dst) = (real(src)?, real(dst)?);
+        let (src, dst) = (src.as_str(), dst.as_str());
         if files::describe(src)?.is_folder() {
             return Err(FsError::NotAFile);
         }
@@ -99,19 +137,19 @@ impl Files for UnoFiles {
     }
 
     fn shift(&mut self, src: &str, dst: &str) -> Result<(), FsError> {
-        Ok(files::move_to(src, dst)?)
+        Ok(files::move_to(real(src)?.as_str(), real(dst)?.as_str())?)
     }
 
     fn toss(&mut self, path: &str) -> Result<(), FsError> {
-        Ok(files::remove(path)?)
+        Ok(files::remove(real(path)?.as_str())?)
     }
 
     fn read_at(&self, path: &str, offset: u64, buf: &mut [u8]) -> Result<usize, FsError> {
-        Ok(files::read(path, offset, buf)?)
+        Ok(files::read(real(path)?.as_str(), offset, buf)?)
     }
 
     fn list(&self, path: &str, each: &mut dyn FnMut(&str, NodeKind)) -> Result<(), FsError> {
-        for info in files::list(path) {
+        for info in files::list(real(path)?.as_str()) {
             let info = info?;
             let kind = if info.is_folder() { NodeKind::Dir } else { NodeKind::File };
             each(info.name(), kind);

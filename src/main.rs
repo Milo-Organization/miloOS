@@ -10,7 +10,7 @@ use milo_os::caps::KernelCaps;
 use milo_os::console::{Console, LoopAction};
 use milo_os::diskfs::{self, BLOCK_SIZE, Superblock};
 use milo_os::System;
-use milo_os::unofs::AnyFiles;
+use milo_os::unofs::{AnyFiles, real};
 use uno::mouse::Mouse;
 use uno::{Error, files, mouse, network, sound};
 
@@ -158,6 +158,10 @@ fn main(_argument: &str) {
             }
             "network" => {
                 show_address();
+                continue;
+            }
+            "lookup" => {
+                look_up(rest);
                 continue;
             }
             "ping" => {
@@ -330,6 +334,18 @@ fn show_address() {
     }
 }
 
+/// Shows the address of a name.
+fn look_up(name: &str) {
+    if name.is_empty() {
+        uno::println!("usage: lookup <name>");
+        return;
+    }
+    match network::look_up(name) {
+        Ok(address) => uno::println!("{name} has the address {address}"),
+        Err(error) => uno::println!("lookup: {error}"),
+    }
+}
+
 fn ping(name: &str) {
     if name.is_empty() {
         uno::println!("usage: ping <address>");
@@ -427,12 +443,14 @@ fn save_store(sys: &UnoSystem) -> Result<(), Error> {
     let (head, payload) = data.split_first_chunk_mut().expect("it is bigger");
     let sb = diskfs::encode_store(&sys.store, payload);
     sb.encode(head);
-    files::write(STORE, &data[..BLOCK_SIZE + sb.payload_len])
+    let path = real(STORE).map_err(|_| Error::BadName)?;
+    files::write(path.as_str(), &data[..BLOCK_SIZE + sb.payload_len])
 }
 
 fn load_store(sys: &mut UnoSystem) -> bool {
     let mut data = [0u8; BLOCK_SIZE + MAX_PAYLOAD];
-    if files::read(STORE, 0, &mut data).is_err() {
+    let is_read = real(STORE).is_ok_and(|path| files::read(path.as_str(), 0, &mut data).is_ok());
+    if !is_read {
         return false;
     }
     let (head, payload) = data.split_first_chunk().expect("it is bigger");
