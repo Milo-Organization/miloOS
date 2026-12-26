@@ -4,7 +4,8 @@
 //! Every user has a folder, and may not change anything outside of it. So that is the
 //! top for miloOS: `/docs` is the folder `docs` of the user.
 
-use crate::fs::{Files, Fs, FsError, MAX_PATH, NodeKind};
+use crate::files::memory::Fs;
+use crate::files::{Files, FsError, MAX_PATH, NodeKind};
 use core::fmt::Write;
 use uno::users::{self, Folder};
 use uno::{Error, files};
@@ -32,8 +33,14 @@ const DRIVES: &str = "/drives";
 
 /// Where a path of miloOS really is.
 pub fn real(path: &str) -> Result<Folder, FsError> {
-    let is_on_drive = path.strip_prefix(DRIVES).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-    let mut full = if path.starts_with('/') && !is_on_drive { users::home() } else { Folder::default() };
+    let is_on_drive = path
+        .strip_prefix(DRIVES)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    let mut full = if path.starts_with('/') && !is_on_drive {
+        users::home()
+    } else {
+        Folder::default()
+    };
     let path = if path == "/" { "" } else { path };
     full.write_str(path).map_err(|_| FsError::InvalidPath)?;
     Ok(full)
@@ -54,7 +61,10 @@ impl Files for UnoFiles {
                     Err(error) => return Err(error.into()),
                 }
             }
-            files::write(real("/home/welcome")?.as_str(), crate::fs::WELCOME.as_bytes())?;
+            files::write(
+                real("/home/welcome")?.as_str(),
+                crate::files::WELCOME.as_bytes(),
+            )?;
         }
         let mut version = [0; 32];
         let length = files::read(real("/etc/version")?.as_str(), 0, &mut version).unwrap_or(0);
@@ -151,7 +161,11 @@ impl Files for UnoFiles {
     fn list(&self, path: &str, each: &mut dyn FnMut(&str, NodeKind)) -> Result<(), FsError> {
         for info in files::list(real(path)?.as_str()) {
             let info = info?;
-            let kind = if info.is_folder() { NodeKind::Dir } else { NodeKind::File };
+            let kind = if info.is_folder() {
+                NodeKind::Dir
+            } else {
+                NodeKind::File
+            };
             each(info.name(), kind);
         }
         Ok(())

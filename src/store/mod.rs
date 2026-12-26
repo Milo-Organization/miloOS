@@ -4,6 +4,8 @@
 //! inodes, symlinks, or rwx permission bits. Every item is a flat, named
 //! `Record` with optional tags, stored in fixed-size `#![no_std]` memory.
 
+pub mod saved;
+
 pub const MAX_RECORDS: usize = 32;
 pub const MAX_NAME: usize = 24;
 pub const MAX_BODY: usize = 160;

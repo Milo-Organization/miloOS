@@ -4,9 +4,9 @@ The operating system layer made for [unoKernel](https://github.com/Milo-Organiza
 
 miloOS is **not** GNU or Unix-like. It is a `#![no_std]`, zero-dependency Rust core built from scratch around original concepts:
 
-- **Files and folders** (`src/fs.rs`, `src/unofs.rs`): They live in unoFS, the file system of unoKernel, so they are still there after a restart. The top folder `/` of miloOS is the folder of the user who has signed in. On a device without a disk for unoKernel, they stay in memory.
-- **Flat, tag-indexed Object Store** (`src/store.rs`): For short notes. No paths: items are named `Record` objects with optional tags. miloOS saves them to `/etc/records` whenever they change.
-- **Plain-English Verb Engine** (`src/verbs.rs`): No Unix shell. Type `help` for the whole list.
+- **Files and folders** (`src/files/`): They live in unoFS, the file system of unoKernel, so they are still there after a restart. The top folder `/` of miloOS is the folder of the user who has signed in. On a device without a disk for unoKernel, they stay in memory.
+- **Flat, tag-indexed Object Store** (`src/store/`): For short notes. No paths: items are named `Record` objects with optional tags. miloOS saves them to `/etc/records` whenever they change.
+- **Plain-English Verb Engine** (`src/verbs/`): No Unix shell. Type `help` for the whole list.
 - **Console abstraction** (`src/console.rs`): Trait-based output, so the core does not depend on hardware.
 - **Kernel capability tracking** (`src/caps.rs`): Tracks what the kernel and the device provide. `status` shows it.
 

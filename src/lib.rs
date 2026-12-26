@@ -9,16 +9,14 @@
 
 pub mod caps;
 pub mod console;
-pub mod diskfs;
-pub mod fs;
+pub mod files;
 pub mod store;
-#[cfg(feature = "uno-app")]
-pub mod unofs;
 pub mod verbs;
 
 use caps::KernelCaps;
 use console::{Console, LoopAction};
-use fs::{Files, Fs};
+use files::Files;
+use files::memory::Fs;
 use store::ObjectStore;
 
 pub const OS_NAME: &str = "miloOS";
@@ -111,7 +109,10 @@ impl<F> System<F> {
     }
 
     pub fn get_var(&self, name: &str) -> Option<&str> {
-        self.vars.iter().find(|v| v.used && v.name() == name).map(|v| v.val())
+        self.vars
+            .iter()
+            .find(|v| v.used && v.name() == name)
+            .map(|v| v.val())
     }
 
     pub fn unset_var(&mut self, name: &str) -> bool {
@@ -124,7 +125,10 @@ impl<F> System<F> {
     }
 
     pub fn vars(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.vars.iter().filter(|v| v.used).map(|v| (v.name(), v.val()))
+        self.vars
+            .iter()
+            .filter(|v| v.used)
+            .map(|v| (v.name(), v.val()))
     }
 }
 
@@ -139,7 +143,9 @@ impl<F: Files> System<F> {
             out.write_str("files: ");
             verbs::write_fs_err(out, error);
         }
-        let _ = self.store.keep("welcome", "Welcome to miloOS. Type 'help' for verbs.");
+        let _ = self
+            .store
+            .keep("welcome", "Welcome to miloOS. Type 'help' for verbs.");
         let _ = self.store.tag("welcome", "system");
         let _ = self.store.keep("stack", STACK_LINE);
         let _ = self.store.tag("stack", "system");
